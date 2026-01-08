@@ -1,0 +1,153 @@
+// Copyright (C) 2024 The Android Open Source Project
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+    default_team: "trendy_team_automotive",
+}
+
+rust_bindgen {
+    name: "libapexsupport_bindgen",
+    crate_name: "apexsupport_bindgen",
+    wrapper_src: "header.h",
+    source_stem: "bindings",
+    shared_libs: [
+        "libapexsupport",
+    ],
+    visibility: [":__subpackages__"],
+}
+
+// Service bundle runner that manages service bundles shared libraries execution.
+rust_binary {
+    name: "lifecycle_service_bundle_runner",
+    srcs: [
+        "src/main.rs",
+    ],
+    rustlibs: [
+        // --- Lifecycle libraries ---
+        // Service bundle lifecycle API.
+        "libsdv_lifecycle_client_rust",
+        // Bindgen generated apex support library.
+        "libapexsupport_bindgen",
+        // --- SDV libraries ---
+        // SDV logging.
+        "libsdv_log_rust",
+        // SDV communication stack identity internal library.
+        "libsdv_comms_id",
+        // SDV communication stack impl for Context object creation.
+        "libsdv_comms_ctx_impl",
+        // --- AIDL/Binder APIs --
+        // Lifecycle manager to service bundles AIDL.
+        "google.sdv.lifecycle-V2-rust",
+        // Lifecycle manager AIDL uses communication stack ServiceFqin AIDL.
+        "google.sdv.identity-V2-rust",
+        // --- 3rd parties --
+        // Binder library.
+        "libbinder_rs",
+        // Idiomatic error handling in Rust.
+        "libanyhow",
+        // Mucking (bit casting) library.
+        "libbytemuck",
+        // Rust lightweight logging *facade*.
+        "liblog_rust",
+        // Dynamic library loader.
+        "libdyn_lib_loader",
+        // Library for SDV statuses and error codes.
+        "libsdv_status_rs",
+    ],
+    system_ext_specific: true,
+}
+
+rust_test {
+    name: "sdv_core_core_services_unit_lifecycle_service_bundle_runner_test",
+    defaults: ["lifecycle@rust_defaults"],
+    srcs: [
+        "src/main.rs",
+    ],
+    rustlibs: [
+        // --- Lifecycle libraries ---
+        // Service bundle lifecycle API.
+        "libsdv_lifecycle_client_rust",
+        // --- SDV libraries ---
+        // Bindgen generated apex support library.
+        "libapexsupport_bindgen",
+        // SDV communication stack.
+        "libsdv_comms_ctx_impl",
+        // --- 3rd parties --
+        "libmockall",
+        // Idiomatic error handling in Rust.
+        "libanyhow",
+        // Mucking (bit casting) library.
+        "libbytemuck",
+        // Dynamic library loader.
+        "libdyn_lib_loader",
+        // Library for SDV statuses and error codes.
+        "libsdv_status_rs",
+    ],
+    test_options: {
+        unit_test: true,
+    },
+    require_root: true,
+    test_suites: [
+        "automotive-sdv-tests",
+        "general-tests",
+    ],
+}
+
+// Dynamic library loader library.
+rust_library {
+    name: "libdyn_lib_loader",
+    crate_name: "dyn_lib_loader",
+    defaults: [
+        "sdv@rust_defaults",
+    ],
+    rustlibs: [
+        "liblog_rust",
+        "libanyhow",
+        "libapexsupport_bindgen",
+        "libsdv_status_rs",
+    ],
+    proc_macros: [
+        "libnum_derive",
+        "libasync_trait",
+    ],
+    edition: "2021",
+    lints: "android",
+    clippy_lints: "android",
+    srcs: [
+        "src/lib.rs",
+    ],
+}
+
+rust_test {
+    name: "sdv_core_core_services_unit_dyn_lib_loader_test",
+    srcs: ["src/lib.rs"],
+    test_suites: [
+        "automotive-sdv-tests",
+    ],
+    defaults: [
+        "sdv@rust_defaults",
+    ],
+    rustlibs: [
+        "liblog_rust",
+        "libanyhow",
+        "libapexsupport_bindgen",
+        "libgoogletest_rust",
+        "libsdv_status_rs",
+    ],
+    test_options: {
+        unit_test: true,
+    },
+    require_root: true,
+}

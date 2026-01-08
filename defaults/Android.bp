@@ -1,0 +1,76 @@
+// Copyright (C) 2024 The Android Open Source Project
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+    default_team: "trendy_team_automotive",
+}
+
+rust_defaults {
+    name: "lifecycle@rust_defaults",
+    defaults: [
+        "sdv@rust_defaults",
+        "sdv_tracing@rust_defaults",
+    ],
+    crate_name: "sdv_lifecycle_agent",
+    rustlibs: [
+        // --- SDV libraries ---
+        // SDV logging.
+        "libsdv_log_rust",
+        // SDV communication stack identity internal library.
+        "libsdv_comms_id",
+        // SDV error status and result APIs.
+        "libsdv_status_rs",
+        // --- AIDL/Binder APIs --
+        // Lifecycle manager to service bundles AIDL.
+        "google.sdv.lifecycle-V2-rust",
+        // Lifecycle manager API
+        "google.sdv.lifecycle_manager-rust",
+        // Crash notification AIDL API.
+        "google.sdv.lifecycle.crash-notification-aidl-rust",
+        "google.sdv.service_bundles.identity-rust",
+        // Service Bundles registry provides the set of Bundles metadata,
+        // including path to a service bundle binary.
+        "google.sdv.service_bundles_registry-V2-rust",
+        // Lifecycle manager uses ServiceFqin as part of internal API.
+        "google.sdv.identity-V2-rust",
+        // --- 3rd parties --
+        // Binder library.
+        "libbinder_rs",
+        // Rust lightweight logging *facade*.
+        "liblog_rust",
+        // Binder generated rust APIs for selinux.
+        "libselinux_bindgen",
+        // Idiomatic error handling in Rust
+        "libanyhow",
+        // Rust library for file system utils.
+        "libwalkdir",
+        // Mocking library to use in tests.
+        "libmockall",
+        // DashMap
+        "libdashmap",
+        // Rust bindings to *nix APIs
+        "libnix",
+        // Android rust utilities.
+        "librustutils",
+    ],
+    // Temporary allow landing binder update
+    flags: [
+        "-A",
+        "unreachable-code",
+    ],
+    shared_libs: [
+        "libselinux",
+    ],
+}
