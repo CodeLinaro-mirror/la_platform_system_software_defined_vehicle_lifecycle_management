@@ -22,7 +22,7 @@ use tracing::instrument;
 
 use mockall::automock;
 
-use log::debug;
+use log::{debug, warn};
 
 use nix::libc;
 use std::thread;
@@ -128,8 +128,12 @@ impl Process for ServiceProcess {
             // Safety: it is safe to pass non negative numeric process id value
             // we are sending SIGTERM signal to service bundle process
             // to allow it to process termination request if needed
-            unsafe {
-                libc::kill(process_id, libc::SIGTERM);
+            let kill_result = unsafe { libc::kill(process_id, libc::SIGTERM) };
+            if kill_result < 0 {
+                warn!(
+                    "Failed to send SIGTERM to process with id = {process_id}: {}",
+                    std::io::Error::last_os_error()
+                );
             }
 
             // we have to wait to let the service bundle process to process SIGTERM signal
