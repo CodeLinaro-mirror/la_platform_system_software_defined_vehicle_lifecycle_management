@@ -30,12 +30,15 @@ interface IIdentityVerifier {
      *
      * A Note on ProcessIdentifier verification
      *
-     * TODO: b/439553564 - Process ID (PID) verification can be unreliable for brief moments when
-     * a service bundle process has just been created or terminated. During these transition
-     * periods, this method still guarantees that the provided User ID (UID) belongs to a process
-     * with the provided sdvPackageName and serviceBundleName. Since only service instances of the
-     * same service bundle share the same UID, this confirms the process is legitimate even if the
-     * specific serviceInstanceName isn't fully resolved.
+     * TODO: b/439553564 - In theory, with low probability, for brief moments when a service bundle
+     * process has just been created, verify() might fail.
+     *
+     * Additionally, for brief moments when a service bundle has just been terminated, PID
+     * verification might be unreliable. During this transition periods, this method still
+     * guarantees that the provided User ID (UID) belongs to a process with the provided
+     * sdvPackageName and serviceBundleName. Since only service instances of the same service
+     * bundle share the same UID, this confirms the process is legitimate even if the specific
+     * serviceInstanceName isn't fully resolved.
      *
      * To summarize the guarantees:
      *
@@ -43,9 +46,9 @@ interface IIdentityVerifier {
      *    provided sdvPackageName and serviceBundleName, and there's or there recently was such a
      *    process running with the provided sdvPackageName, serviceBundleName and
      *    serviceInstanceName.
-     * 2. Except for those brief process startup/shutdown windows, it's also verified that the PID
-     *    belongs to a currently running service bundle with the provided sdvPackageName,
-     *    serviceBundleName and serviceInstanceName.
+     * 2. Except for those brief process shutdown windows, it's also verified that the PID belongs
+     *    to a currently running service bundle with the provided sdvPackageName, serviceBundleName
+     *    and serviceInstanceName.
      *
      * @param processIdentifier the process identifier of the service bundle.
      * @param localFqin local FQIN of the service bundle which doesn't contain an sdvVmName.
