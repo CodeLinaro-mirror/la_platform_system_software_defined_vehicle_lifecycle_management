@@ -20,9 +20,9 @@
 use crate::lifecycle_manager::service_bundle_state::ServiceBundleState;
 use crate::lifecycle_manager::service_process::ServiceProcessLauncher;
 use crate::lifecycle_manager::{agent::LmAgent, service_process::ProcessLauncher};
+use google_sdv_identity::aidl::google::sdv::identity::LocalServiceFqin::LocalServiceFqin;
 use google_sdv_identity::aidl::google::sdv::identity::ProcessIdentifier::ProcessIdentifier;
 use google_sdv_identity::aidl::google::sdv::identity::ServiceFqin::ServiceFqin as ServiceFqinAidl;
-use google_sdv_service_bundles_identity::aidl::google::sdv::service_bundles::identity::LocalServiceFqin::LocalServiceFqin as LocalServiceFqinAidl;
 use log::{debug, warn};
 use sdv_status_rs::{SdvResult, SdvStatus, SdvStatusCode};
 use std::sync::Arc;
@@ -81,13 +81,13 @@ impl AgentAdapter {
         self.agent.dump(writer)
     }
 
-    /// Redirects the get_service_bundle_process_identifier call to the LM Agent
+    /// Redirects the verify_fqin_for_process call to the LM Agent
     pub fn verify_fqin_for_process(
         &self,
         process_identifier: &ProcessIdentifier,
-        local_fqin: &LocalServiceFqinAidl,
-    ) -> SdvResult<()> {
-        self.agent.verify_fqin_for_process(process_identifier, local_fqin)
+        local_fqin: &LocalServiceFqin,
+    ) -> SdvResult<bool> {
+        Ok(self.agent.verify_fqin_for_process(process_identifier, local_fqin).is_ok())
     }
 
     /// Transitions the service bundle to a CREATED state taking into account the current state of the bundle.

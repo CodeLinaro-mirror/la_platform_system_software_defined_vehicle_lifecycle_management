@@ -20,15 +20,15 @@
 use crate::lifecycle_manager::agent::Agent;
 use crate::lifecycle_manager::binder::agent_adapter::AgentAdapter;
 use binder::{BinderFeatures, Interface, Result as BinderResult};
+use google_sdv_identity::aidl::google::sdv::identity::LocalServiceFqin::LocalServiceFqin;
 use google_sdv_identity::aidl::google::sdv::identity::ProcessIdentifier::ProcessIdentifier;
 use google_sdv_identity::aidl::google::sdv::identity::ServiceFqin::ServiceFqin;
+use google_sdv_identity_internal::aidl::google::sdv::identity::internal::IIdentityVerifier::{
+    BnIdentityVerifier, BpIdentityVerifier, IIdentityVerifier,
+};
 use google_sdv_lifecycle_manager::aidl::google::sdv::lifecycle::ILifecycleManager::{
     BnLifecycleManager, BpLifecycleManager, ILifecycleManager,
 };
-use google_sdv_service_bundles_identity::aidl::google::sdv::service_bundles::identity::IIdentityVerifier::{
-    BnIdentityVerifier, BpIdentityVerifier, IIdentityVerifier,
-};
-use google_sdv_service_bundles_identity::aidl::google::sdv::service_bundles::identity::LocalServiceFqin::LocalServiceFqin;
 use google_sdv_lifecycle_manager::aidl::google::sdv::lifecycle::IServiceBundleState::IServiceBundleState;
 use log::{debug, error};
 use sdv_status_rs::{SdvResult, SdvStatus, SdvStatusCode};
@@ -172,19 +172,17 @@ impl ILifecycleManager for ServiceProcess {
 }
 
 impl IIdentityVerifier for ServiceProcess {
-    fn verify(
+    fn verifyFqinForProcess(
         &self,
-        process_identifier: &ProcessIdentifier,
         local_fqin: &LocalServiceFqin,
-    ) -> BinderResult<()> {
+        process_identifier: &ProcessIdentifier,
+    ) -> BinderResult<bool> {
         crate::log_method_name!();
-        let result = self.agent_adapter.verify_fqin_for_process(process_identifier, local_fqin);
-        match result {
-            Ok(_) => Ok(()),
-            Err(err) => {
+        self.agent_adapter
+            .verify_fqin_for_process(process_identifier, local_fqin)
+            .map_err(|err| {
                 error!("Failed to verify process identifier {process_identifier:?} for service bundle {local_fqin:?}. Error: {err}");
-                Err(to_binder_error(err))
-            }
-        }
+                to_binder_error(err)
+            })
     }
 }
