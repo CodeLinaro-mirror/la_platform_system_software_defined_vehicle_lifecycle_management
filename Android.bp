@@ -25,6 +25,12 @@ rust_binary {
     system_ext_specific: true,
 }
 
+prebuilt_etc {
+    name: "lifecycle_config.textproto",
+    src: "config/lifecycle_config.textproto",
+    product_specific: true,
+}
+
 rust_test {
     name: "sdv_core_core_services_unit_lifecycle_test",
     defaults: ["lifecycle@rust_defaults"],

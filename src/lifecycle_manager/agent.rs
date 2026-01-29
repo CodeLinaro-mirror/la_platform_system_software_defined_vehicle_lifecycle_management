@@ -15,6 +15,7 @@
 use crate::lifecycle_manager::binder::service_bundle_crash_notification_service::ServiceBundleCrashNotificationService;
 use crate::lifecycle_manager::binder::service_manager_controller::ServiceManagerController;
 use crate::lifecycle_manager::binder::service_process::ServiceProcess;
+use crate::lifecycle_manager::lifecycle_config_reader::LifecycleConfigFileParser;
 use crate::lifecycle_manager::selinux_policy_reader::ServiceBundleSELinuxContextFileParser;
 use crate::lifecycle_manager::service_bundle_crash_handler::IServiceBundleCrashHandler;
 use crate::lifecycle_manager::service_bundle_state::ServiceBundleState;
@@ -40,6 +41,11 @@ use dashmap::DashMap;
 
 use binder::Strong;
 use log::{debug, info, warn};
+use nix::libc;
+use sdv_service_bundles_scheduling::get_scheduling_configuration_from_package;
+use sdv_service_bundles_scheduling_proto::sdv_service_bundles_scheduling::{
+    DeadlineSchedulingConfiguration, SchedulingPreset,
+};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
@@ -67,6 +73,7 @@ use mockall::automock;
 use crate::lifecycle_manager::user_id_generator::{ComputedUserIdGenerator, UserIdGenerator};
 
 const SELINUX_CONTEXT_FILE_PATH: &str = "/product/etc/service_bundle_contexts";
+const LIFECYCLE_CONFIG_FILE_PATH: &str = "/product/etc/lifecycle_config.textproto";
 const DATA_DIR_ROOT_PATH: &str = "/data/service_bundle_data";
 
 const SERVICE_BUNDLE_DEFAULT_DOMAIN: &CStr = c"u:r:untrusted_service_bundle:s0";
@@ -119,6 +126,8 @@ pub struct Agent {
     service_bundle_process_identifiers: Arc<DashMap<LocalServiceFqinAidl, ProcessIdentifier>>,
     // Mapping between service bundle and SELinux domain
     selinux_context_map: HashMap<String, CString>,
+    // Scheduling presets mapping
+    scheduling_presets: HashMap<String, SchedulingPreset>,
     user_id_generator: Box<dyn UserIdGenerator>,
     // Root path to the service bundle data directories.
     data_dir_root_path: PathBuf,
@@ -142,7 +151,7 @@ struct ServiceBundleId {
 #[derive(Debug)]
 struct ServiceBundleMetadata {
     native_library_path: String,
-    scheduling_config_path: Option<String>,
+    scheduling_config: Option<DeadlineSchedulingConfiguration>,
     log_tag: Option<String>,
 }
 
@@ -191,7 +200,7 @@ impl LmAgent for Agent {
 
         info!("Starting service bundle with fqin: {fqin_aidl:?}");
 
-        let Some(ServiceBundleMetadata { native_library_path, scheduling_config_path, log_tag }) =
+        let Some(ServiceBundleMetadata { native_library_path, scheduling_config, log_tag }) =
             self.available_service_bundles_metadata.get(&service_fqbn)
         else {
             warn!("service bundle {fqin_aidl:?} is not available in the system");
@@ -253,7 +262,7 @@ impl LmAgent for Agent {
         };
 
         drop(data_dir_lock);
-        self.set_selinux_domain(&fqin, scheduling_config_path.is_some())?;
+        self.set_selinux_domain(&fqin, scheduling_config.is_some())?;
 
         // TODO: b/441000692 - there's a race condition for service discovery querying data from
         //       service_bundle_process_identifiers for the service bundle process being spawned
@@ -270,7 +279,14 @@ impl LmAgent for Agent {
                     service_fqbn.service_bundle_name,
                 );
 
-                self.finish_launch_service(&fqin, fqin_aidl, child, user_id, service_bundle_entry)?
+                self.finish_launch_service(
+                    &fqin,
+                    fqin_aidl,
+                    child,
+                    user_id,
+                    service_bundle_entry,
+                    scheduling_config.as_ref(),
+                )?
             }
             Err(e) => {
                 return SdvStatus::with_cause_and_message(
@@ -581,6 +597,7 @@ impl Agent {
     pub fn new(
         available_service_bundles_metadata: Vec<ServiceBundleMetadataAidl>,
         selinux_context_map: HashMap<String, CString>,
+        scheduling_presets: HashMap<String, SchedulingPreset>,
         user_id_generator: Box<dyn UserIdGenerator + Send + Sync>,
         data_dir_root_path: PathBuf,
         #[cfg(test)] test_service_registration_delay: Duration,
@@ -588,6 +605,7 @@ impl Agent {
         let available_service_bundles_metadata = available_service_bundles_metadata
             .into_iter()
             .map(|metadata| {
+                let scheduling_config = Self::parse_scheduling_config(&metadata);
                 (
                     ServiceBundleId {
                         package_name: metadata.packageName,
@@ -595,7 +613,7 @@ impl Agent {
                     },
                     ServiceBundleMetadata {
                         native_library_path: metadata.nativeLibraryPath,
-                        scheduling_config_path: metadata.schedulingConfigPath,
+                        scheduling_config,
                         log_tag: metadata.logTag,
                     },
                 )
@@ -607,6 +625,7 @@ impl Agent {
             service_bundles: Arc::new(DashMap::new()),
             service_bundle_process_identifiers: Arc::new(DashMap::new()),
             selinux_context_map,
+            scheduling_presets,
             user_id_generator,
             data_dir_root_path,
             data_dir_mutex: Mutex::new(()),
@@ -616,22 +635,26 @@ impl Agent {
         }
     }
 
+    fn parse_scheduling_config(
+        metadata: &ServiceBundleMetadataAidl,
+    ) -> Option<DeadlineSchedulingConfiguration> {
+        let relative_path = metadata.schedulingConfigPath.as_ref()?;
+        get_scheduling_configuration_from_package(&metadata.packageName, relative_path)
+            .map_err(|e| warn!("Failed to get scheduling config for {}: {e}", metadata.name))
+            .ok()
+    }
+
     fn finish_launch_service(
         &self,
         fqin: &ServiceFqin,
         fqin_aidl: &ServiceFqinAidl,
-        process: Box<dyn Process>,
+        mut process: Box<dyn Process>,
         user_id: u32,
         service_bundle_entry: Entry<ServiceFqinAidl, ServiceBundle>,
+        scheduling_config: Option<&DeadlineSchedulingConfiguration>,
     ) -> SdvResult<()> {
         let (launch_sender, launch_receiver) = sync_channel(0);
-        let pid = process.id().try_into().map_err(|e| {
-            SdvStatus::with_cause_and_message(
-                SdvStatusCode::Internal,
-                e,
-                format!("PID value out of range: {}", process.id()),
-            )
-        })?;
+        let pid = process.id();
         let uid = user_id.try_into().map_err(|e| {
             SdvStatus::with_cause_and_message(
                 SdvStatusCode::Internal,
@@ -639,7 +662,18 @@ impl Agent {
                 "UID value out of range: {user_id}",
             )
         })?;
-        let process_identifier = ProcessIdentifier { pid, uid };
+
+        if let Some(config) = scheduling_config {
+            if let Err(e) = self.apply_scheduling(config, pid) {
+                warn!("Failed to apply scheduling for process {pid}: {e}");
+            }
+        }
+
+        if let Err(e) = process.signal_continue() {
+            warn!("Failed to signal process {pid} to continue: {e}");
+        }
+
+        let process_identifier = ProcessIdentifier { pid: pid as i64, uid };
         service_bundle_entry.insert(ServiceBundle::new(process, launch_sender));
 
         self.service_bundle_process_identifiers.insert(to_local(fqin_aidl), process_identifier);
@@ -658,8 +692,12 @@ impl Agent {
             return SdvStatus::with_cause_and_message(
                 SdvStatusCode::Internal,
                 e,
-                format!("Failed to launch service bundle {fqin_aidl:?}. Service bundle runner didn't register")
-            ).into();
+                format!(
+                    "Failed to launch service bundle {fqin_aidl:?}. Service bundle runner \
+                    didn't register"
+                ),
+            )
+            .into();
         }
 
         debug!("Received signal from Service bundle {fqin:?} registration");
@@ -668,15 +706,23 @@ impl Agent {
         let Occupied(mut service_bundle) = service_bundle_entry else {
             return SdvStatus::with_message(
                 SdvStatusCode::NotFound,
-                format!("Failed to create service bundle {fqin:?}. Service bundle is not found when resuming launch.")
-            ).into();
+                format!(
+                    "Failed to create service bundle {fqin:?}. Service bundle is not found when \
+                    resuming launch."
+                ),
+            )
+            .into();
         };
 
         let Some(ref service) = service_bundle.get_mut().binder else {
             return SdvStatus::with_message(
                 SdvStatusCode::NotFound,
-                format!("Failed to create service bundle {fqin:?}. Service bundle didn't register to get lifecycle notifications. Probably, it crashed after launching.")
-            ).into();
+                format!(
+                    "Failed to create service bundle {fqin:?}. Service bundle didn't register \
+                    to get lifecycle notifications. Probably, it crashed after launching."
+                ),
+            )
+            .into();
         };
 
         if let Err(why) = service.binder.onCreate() {
@@ -686,8 +732,12 @@ impl Agent {
             return SdvStatus::with_cause_and_message(
                 SdvStatusCode::Internal,
                 why,
-                format!("Failed to register service bundle {fqin:?}. Service bundle 'on_create' method failed.")
-            ).into();
+                format!(
+                    "Failed to register service bundle {fqin:?}. Service bundle 'on_create' \
+                    method failed."
+                ),
+            )
+            .into();
         } else {
             service_bundle.get_mut().state.replace(ServiceBundleState::Created);
         }
@@ -714,14 +764,20 @@ impl Agent {
 
         debug!("Setting SELinux policy [{selinux_domain:?}]for the service bundle runner.");
 
-        // Safety: we pass non null pointer to the setcon call here which is guaranteed
-        // to be valid after call to CStr::as_ptr() that always returns valid pointer for the lifetime of CStr.
+        // SAFETY: The 'selinux_domain' CStr is guaranteed to be valid for the duration of the
+        // 'setexeccon' call.
         let result = unsafe { setexeccon(selinux_domain.as_ptr()) };
         if result != 0 {
             return SdvStatus::with_message(
                 SdvStatusCode::Internal,
-                format!("Failed to set desired SELinux policy for the service bundle runner. Error code: {}. Errno: {}", result, std::io::Error::last_os_error())
-            ).into();
+                format!(
+                    "Failed to set desired SELinux policy for the service bundle runner. \
+                    Error code: {}. Errno: {}",
+                    result,
+                    std::io::Error::last_os_error()
+                ),
+            )
+            .into();
         }
 
         debug!("SELinux policy for the service bundle runner was successfully set.");
@@ -781,6 +837,38 @@ impl Agent {
             service_bundle.state.replace(state);
             service_bundle
         });
+    }
+
+    fn resolve_scheduling_preset(&self, preset_name: &str) -> Option<i32> {
+        self.scheduling_presets
+            .get(preset_name)
+            .and_then(|preset| preset.thread_scheduling_configuration.as_ref())
+            .and_then(|thread_config| thread_config.nice_value)
+    }
+
+    fn apply_scheduling(
+        &self,
+        config: &DeadlineSchedulingConfiguration,
+        pid: u32,
+    ) -> SdvResult<()> {
+        if let Some(preset_name) = config.scheduling_preset_name.as_ref() {
+            if let Some(nice_value) = self.resolve_scheduling_preset(preset_name) {
+                debug!(
+                    "Applying nice value {nice_value} (from preset {preset_name}) to process {pid}"
+                );
+                // SAFETY: The provided 'pid' is obtained from the successfully launched child process.
+                unsafe {
+                    if libc::setpriority(libc::PRIO_PROCESS, pid, nice_value) != 0 {
+                        let e = std::io::Error::last_os_error();
+                        warn!("Failed to set nice value {nice_value} for process {pid}: {e}");
+                    }
+                }
+            } else {
+                warn!("Unknown scheduling preset: {preset_name}");
+            }
+        }
+
+        Ok(())
     }
 
     pub fn get_pid(&self) -> SdvResult<i64> {
@@ -953,6 +1041,10 @@ impl Agent {
             )
         })?;
 
+        let lifecycle_config_parser =
+            LifecycleConfigFileParser::new(PathBuf::from(LIFECYCLE_CONFIG_FILE_PATH));
+        let lifecycle_config = lifecycle_config_parser.parse()?;
+
         let data_dir_root_path = PathBuf::from(DATA_DIR_ROOT_PATH);
         let user_id_generator = ComputedUserIdGenerator::new(&data_dir_root_path).map_err(|e| {
             SdvStatus::with_cause_and_message(
@@ -966,6 +1058,7 @@ impl Agent {
         let agent = Arc::new(Agent::new(
             available_service_bundles_metadata,
             selinux_context_map,
+            lifecycle_config.scheduling_presets,
             Box::new(user_id_generator),
             data_dir_root_path,
             #[cfg(test)]
@@ -1045,6 +1138,9 @@ mod tests {
     use google_sdv_lifecycle::aidl::google::sdv::lifecycle::internal::IService::{
         BnService, MockIService,
     };
+    use sdv_service_bundles_scheduling_proto::sdv_service_bundles_scheduling::{
+        SchedulingPreset, ThreadSchedulingConfiguration,
+    };
 
     use google_sdv_lifecycle_crash_notification_aidl::aidl::google::sdv::lifecycle::internal::crash_notification::IServiceBundleCrashNotificationCallback::{BnServiceBundleCrashNotificationCallback, MockIServiceBundleCrashNotificationCallback};
 
@@ -1107,6 +1203,7 @@ mod tests {
         let agent = Arc::new(Agent::new(
             metadata,
             HashMap::new(),
+            HashMap::new(),
             user_id_generator,
             temp_dir.path().to_path_buf(),
             test_service_registration_delay,
@@ -1126,6 +1223,7 @@ mod tests {
 
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         mock_process.expect_try_wait().returning(|| Ok(None));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
@@ -1187,6 +1285,7 @@ mod tests {
 
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         mock_process_launcher
             .expect_spawn()
@@ -1252,6 +1351,7 @@ mod tests {
 
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         mock_process.expect_terminate().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
@@ -1329,6 +1429,7 @@ mod tests {
 
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
         mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
@@ -1368,6 +1469,7 @@ mod tests {
 
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
         mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
@@ -1408,6 +1510,7 @@ mod tests {
         let mut mock_process = MockProcess::new();
         mock_process.expect_terminate().returning(|| Ok(()));
         mock_process.expect_id().returning(|| 123);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         mock_process_launcher
             .expect_spawn()
@@ -1424,6 +1527,7 @@ mod tests {
         let mut mock_process = MockProcess::new();
         mock_process.expect_terminate().returning(|| Ok(()));
         mock_process.expect_id().returning(|| 123);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         mock_process_launcher
             .expect_spawn()
@@ -1450,6 +1554,7 @@ mod tests {
 
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         mock_process.expect_try_wait().returning(|| Ok(None));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
@@ -1495,6 +1600,7 @@ mod tests {
 
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
         mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
@@ -1533,9 +1639,12 @@ mod tests {
         let fqin = ServiceFqinAidl { serviceBundleName: "test".to_owned(), ..Default::default() };
         let mock_user_id_generator = Box::new(MockUserIdGenerator::new());
         let mut mock_process_launcher = MockProcessLauncher::new();
-        mock_process_launcher
-            .expect_spawn()
-            .returning(|_, _, _, _| Ok(Box::new(MockProcess::new())));
+        mock_process_launcher.expect_spawn().returning(|_, _, _, _| {
+            let mut mock_process = MockProcess::new();
+            mock_process.expect_id().returning(|| 10u32);
+            mock_process.expect_signal_continue().returning(|| Ok(()));
+            Ok(Box::new(mock_process))
+        });
 
         let (agent, _temp_dir) = create_test_agent_with_temp_datadir(
             vec![create_test_service_bundle_metadata(&fqin)],
@@ -1576,6 +1685,7 @@ mod tests {
 
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         mock_process.expect_try_wait().returning(|| Ok(None));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
@@ -1645,6 +1755,7 @@ mod tests {
             create_test_agent_with_temp_datadir(vec![sb_metadata.clone()], mock_user_id_generator);
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
         mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
@@ -1686,6 +1797,7 @@ mod tests {
             create_test_agent_with_temp_datadir(vec![sb_metadata.clone()], mock_user_id_generator);
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         mock_process.expect_try_wait().returning(|| Ok(None));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
@@ -1732,6 +1844,7 @@ mod tests {
 
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         mock_process.expect_terminate().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
@@ -1777,6 +1890,7 @@ mod tests {
 
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         mock_process.expect_terminate().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
@@ -1825,6 +1939,7 @@ mod tests {
 
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
 
@@ -1870,6 +1985,7 @@ mod tests {
 
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         mock_process.expect_try_wait().returning(|| Ok(None));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
@@ -1919,6 +2035,7 @@ mod tests {
 
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         mock_process.expect_try_wait().returning(|| Ok(None));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
@@ -1981,6 +2098,7 @@ mod tests {
 
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         mock_process.expect_try_wait().returning(|| Ok(None));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
@@ -2027,6 +2145,7 @@ mod tests {
 
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         mock_process.expect_try_wait().returning(|| Ok(None));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
@@ -2075,6 +2194,7 @@ mod tests {
 
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         mock_process.expect_terminate().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
@@ -2119,6 +2239,7 @@ mod tests {
 
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         mock_process
             .expect_terminate()
             .returning(|| Err(SdvStatus::with_message(SdvStatusCode::Internal, "Failed")));
@@ -2166,6 +2287,7 @@ mod tests {
 
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         mock_process.expect_terminate().returning(|| Ok(()));
         mock_process.expect_try_wait().returning(|| Ok(None));
         let mut mock_process_launcher = MockProcessLauncher::new();
@@ -2230,6 +2352,7 @@ mod tests {
 
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         mock_process
             .expect_kill()
             .returning(|| Err(SdvStatus::with_message(SdvStatusCode::Internal, "Failed")));
@@ -2277,6 +2400,7 @@ mod tests {
             create_test_agent_with_temp_datadir(vec![sb_metadata.clone()], mock_user_id_generator);
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         mock_process
             .expect_kill()
             .returning(|| Err(SdvStatus::with_message(SdvStatusCode::Internal, "Failed")));
@@ -2337,6 +2461,7 @@ mod tests {
         let mut mock_process = MockProcess::new();
         mock_process.expect_kill().returning(|| Ok(()));
         mock_process.expect_id().returning(|| 10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
         mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
@@ -2408,6 +2533,7 @@ mod tests {
         let mut mock_process = MockProcess::new();
         mock_process.expect_kill().times(1).returning(|| Ok(()));
         mock_process.expect_id().returning(|| 10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
         mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
@@ -2477,6 +2603,7 @@ mod tests {
         let mut mock_process = MockProcess::new();
         mock_process.expect_kill().returning(|| Ok(()));
         mock_process.expect_id().returning(|| 10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
         mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
@@ -2632,6 +2759,7 @@ mod tests {
         mock_process.expect_try_wait().returning(|| Ok(None));
         let pid: u32 = 456;
         mock_process.expect_id().returning(move || pid);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
         mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
@@ -2675,6 +2803,7 @@ mod tests {
         mock_process.expect_kill().returning(|| Ok(()));
         mock_process.expect_try_wait().returning(|| Ok(None));
         mock_process.expect_id().returning(|| 10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
         mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
@@ -2736,6 +2865,7 @@ mod tests {
 
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().returning(|| 10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         mock_process
             .expect_try_wait()
             .returning(|| Err(SdvStatus::with_message(SdvStatusCode::Internal, "Failed")));
@@ -2791,6 +2921,7 @@ mod tests {
             create_test_agent_with_temp_datadir(vec![sb_metadata.clone()], mock_user_id_generator);
         let mut mock_process = MockProcess::new();
         mock_process.expect_id().returning(|| 10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         mock_process
             .expect_try_wait()
             .returning(|| Err(SdvStatus::with_message(SdvStatusCode::Internal, "Failed")));
@@ -2834,6 +2965,7 @@ mod tests {
         let mut mock_process = MockProcess::new();
         mock_process.expect_try_wait().returning(|| Ok(None));
         mock_process.expect_id().returning(|| 10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
         mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
@@ -2898,5 +3030,37 @@ mod tests {
         mock_property_reader.expect_read().returning(|_| Ok(Some("not a u32 value".to_owned())));
 
         assert!(get_max_thread_pool_size(mock_property_reader) == 32);
+    }
+
+    #[test]
+    fn test_resolve_scheduling_preset() {
+        let mut presets = HashMap::new();
+        presets.insert(
+            "TEST_PRESET".to_string(),
+            SchedulingPreset {
+                name: "TEST_PRESET".to_string(),
+                thread_scheduling_configuration: protobuf::MessageField::some(
+                    ThreadSchedulingConfiguration { nice_value: Some(-5), ..Default::default() },
+                ),
+                ..Default::default()
+            },
+        );
+
+        let agent = Agent {
+            available_service_bundles_metadata: HashMap::new(),
+            service_bundles: DashMap::new().into(),
+            service_bundle_process_identifiers: DashMap::new().into(),
+            selinux_context_map: HashMap::new(),
+            scheduling_presets: presets,
+            user_id_generator: Box::new(MockUserIdGenerator::new()),
+            data_dir_root_path: PathBuf::from("/tmp"),
+            data_dir_mutex: Mutex::new(()),
+            crash_callbacks: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(test)]
+            test_service_registration_delay: Duration::ZERO,
+        };
+
+        assert_eq!(agent.resolve_scheduling_preset("TEST_PRESET"), Some(-5));
+        assert_eq!(agent.resolve_scheduling_preset("UNKNOWN"), None);
     }
 }
