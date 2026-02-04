@@ -1,0 +1,106 @@
+// Copyright (C) 2024 The Android Open Source Project
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+aidl_interface {
+    name: "google.sdv.lifecycle.test",
+    srcs: ["google/sdv/lifecycle/test/*.aidl"],
+    host_supported: true,
+    product_available: true,
+    owner: "google",
+    backend: {
+        ndk: {
+            enabled: true,
+            apex_available: [
+                "//apex_available:platform",
+                "//apex_available:anyapex",
+            ],
+        },
+        rust: {
+            enabled: true,
+            apex_available: [
+                "//apex_available:platform",
+                "//apex_available:anyapex",
+            ],
+        },
+        java: {
+            enabled: false,
+        },
+        cpp: {
+            enabled: false,
+        },
+    },
+    min_sdk_version: "34",
+    frozen: false,
+    unstable: true,
+}
+
+// Integration test suite that verifies LM integration with C++ test service
+rust_test {
+    name: "sdv_core_core_services_integration_lifecycle_agent_device_cpp_test",
+    defaults: ["lifecycle@rust_defaults"],
+    srcs: [
+        "device_integration_tests.rs",
+    ],
+    rustlibs: [
+        "google.sdv.lifecycle.test-rust",
+        "libnamed_lock",
+    ],
+    flags: [
+        "--cfg",
+        "cpp",
+    ],
+    test_suites: [
+        "general-tests",
+        "automotive-sdv-tests",
+    ],
+    test_options: {
+        unit_test: false,
+    },
+    auto_gen_config: true,
+    compile_multilib: "first",
+    // Requires root so the test can perform Binder calls to the lifecycle manager
+    require_root: true,
+}
+
+// Integration test suite that verifies LM integration with rust test service
+rust_test {
+    name: "sdv_core_core_services_integration_lifecycle_agent_device_rust_test",
+    defaults: ["lifecycle@rust_defaults"],
+    srcs: [
+        "device_integration_tests.rs",
+    ],
+    rustlibs: [
+        "google.sdv.lifecycle.test-rust",
+        "libnamed_lock",
+    ],
+    flags: [
+        "--cfg",
+        "rust",
+    ],
+    test_suites: [
+        "general-tests",
+        "automotive-sdv-tests",
+    ],
+    test_options: {
+        unit_test: false,
+    },
+    auto_gen_config: true,
+    compile_multilib: "first",
+    // Requires root so the test can perform Binder calls to the lifecycle manager
+    require_root: true,
+}

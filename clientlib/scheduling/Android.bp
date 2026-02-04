@@ -1,0 +1,71 @@
+// Copyright (C) 2024-2025 The Android Open Source Project
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+// SDV library providing the scheduling configuration to service bundle.
+rust_library {
+    name: "libsdv_service_bundles_scheduling",
+    srcs: ["src/lib.rs"],
+    crate_name: "sdv_service_bundles_scheduling",
+    defaults: ["sdv@rust_defaults"],
+    rustlibs: [
+        // SDV service bundle scheduling configuration protobuf representation.
+        "libsdv_service_bundles_scheduling_proto",
+        // SDV library providing the service bundle metadata to service bundle.
+        "libsdv_service_bundle_metadata",
+        // SDV communication stack public library for FQIN usage.
+        "libsdv_comms_rs",
+        // Protobuf library.
+        "libprotobuf",
+        // Idiomatic error handling in Rust.
+        "libanyhow",
+        // Logging library.
+        "liblog_rust",
+    ],
+    apex_available: [
+        "//apex_available:platform",
+        "//apex_available:anyapex",
+    ],
+    system_ext_specific: true,
+    product_available: true,
+    vendor_available: true,
+    // The minimum sdk version supported by the library.
+    min_sdk_version: "34",
+}
+
+rust_test {
+    name: "sdv_core_core_services_unit_service_bundles_scheduling_test",
+    srcs: ["src/lib.rs"],
+    test_suites: [
+        "automotive-sdv-tests",
+    ],
+    defaults: [
+        "sdv@rust_defaults",
+    ],
+    rustlibs: [
+        "libsdv_service_bundles_scheduling_proto",
+        "libsdv_service_bundle_metadata",
+        "libsdv_comms_rs",
+        "libprotobuf",
+        "libanyhow",
+        "liblog_rust",
+    ],
+    test_options: {
+        unit_test: true,
+    },
+    require_root: true,
+    ld_flags: ["-Wl,--no-as-needed"],
+}

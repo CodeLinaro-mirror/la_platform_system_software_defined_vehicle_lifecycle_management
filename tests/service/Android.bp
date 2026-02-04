@@ -1,0 +1,73 @@
+// Copyright (C) 2024 The Android Open Source Project
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+vintf_fragment {
+    name: "google.sdv.lifecycle.test-service.xml",
+    src: "google.sdv.lifecycle.test-service.xml",
+    product_specific: true,
+}
+
+// Defines Rust version of the service bundle test shared library to be used in integration tests.
+rust_library {
+    name: "liblifecycle_rust_service_bundle_test",
+    crate_name: "lifecycle_rust_service_bundle_test",
+    srcs: [
+        "rust/src/lib.rs",
+    ],
+    product_specific: true,
+    apex_available: [
+        "//apex_available:platform",
+        "//apex_available:anyapex",
+    ],
+    vintf_fragment_modules: ["google.sdv.lifecycle.test-service.xml"],
+    rustlibs: [
+        "libsdv_lifecycle_client_rust",
+        "google.sdv.lifecycle.test-rust",
+        "libbinder_rs",
+        "libsdv_log_rust",
+        "liblog_rust",
+        "libsdv_comms_rs",
+    ],
+    min_sdk_version: "34",
+}
+
+// Defines C++ version of the service bundle test shared library to be used in integration tests.
+cc_library_shared {
+    name: "liblifecycle_cpp_service_bundle_test",
+    srcs: [
+        "cpp/test_service.cpp",
+        "cpp/service_callback_verifier.cpp",
+    ],
+    static_libs: [
+        "google.sdv.lifecycle.test-ndk",
+    ],
+    apex_available: [
+        "//apex_available:platform",
+        "//apex_available:anyapex",
+    ],
+    product_specific: true,
+    shared_libs: [
+        "libbase",
+        "libbinder_ndk",
+        "liblog",
+        "libsdv_log",
+        "libsdv_comms_cpp",
+        "libsdv_lifecycle_client_cpp",
+    ],
+    min_sdk_version: "34",
+}
