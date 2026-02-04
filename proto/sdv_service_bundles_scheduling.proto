@@ -1,0 +1,84 @@
+/*
+ * Copyright (C) 2024 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+syntax = "proto3";
+
+// The proto format of SDV Service Bundle scheduling configuration.
+// This configuration can be used for setting service bundle thread scheduling policy,
+// priority, CPU affinity.
+//
+// Ref: https://man7.org/linux/man-pages/man2/sched_setattr.2.html
+
+// Scheduling configurations message with the thread to configuration mapping.
+// This is the root message for the scheduling configuration file.
+message DeadlineSchedulingConfiguration {
+  // Optional.
+  // Thread name to the configuration mapping.
+  map<string, ThreadSchedulingConfiguration> thread_scheduling_configuration = 1;
+}
+
+// One SDV service bundle scheduling configuration.
+message ThreadSchedulingConfiguration {
+  // Optional.
+  // Scheduling policy, one of `SCHED_*` values defined in <sched.h>
+  // Ref:
+  // https://cs.android.com/android/platform/superproject/main/+/main:external/musl/include/sched.h;l=42
+  optional uint32 policy = 1;
+
+  // Optional.
+  // Specifies the static priority to be set when specifying `sched_policy`
+  // as `SCHED_FIFO` or `SCHED_RR`.
+  // The allowed range is in 1..99.
+  // Processes and threads with numerically higher priority values are scheduled
+  // before ones with numerically lower priority values.
+  // For other policies, this field must be empty or specified as 0.
+  optional uint32 priority = 2;
+
+  // Optional.
+  // Specifies the nice value to be set when specifying `sched_policy`
+  // as `SCHED_OTHER` or `SCHED_BATCH`.
+  // The nice value is a number in the range -20 (high priority) to +19 (low priority).
+  // Ref: https://man7.org/linux/man-pages/man7/sched.7.html
+  optional int32 nice_value = 3;
+
+  // Optional.
+  // Specifies the "Runtime" parameter for deadline scheduling (`SCHED_DEADLINE`).
+  // The value is expressed in nanoseconds in 1024...2^63 range.
+  optional uint64 runtime = 4;
+
+  // Optional.
+  // Specifies the "Deadline" parameter for deadline scheduling (`SCHED_DEADLINE`).
+  // The value is expressed in nanoseconds in 1024...2^63 range.
+  optional uint64 deadline = 5;
+
+  // Optional.
+  // Specifies the "Period" parameter for deadline scheduling (`SCHED_DEADLINE`).
+  // The value is expressed in nanoseconds in 1024...2^63 range.
+  optional uint64 period = 6;
+
+  // Optional.
+  // ORed flags `SCHED_FLAG_*` defined in <sched.h>
+  // Ref:
+  // https://cs.android.com/android/kernel/superproject/+/common-android-mainline:common/include/uapi/linux/sched.h;l=129
+  optional uint64 flags = 7;
+
+  // Optional. Repeated.
+  // CPU affinity ids, represents CPUs that are set to `sched_setaffinity`.
+  // Ref: https://man7.org/linux/man-pages/man2/sched_setaffinity.2.html
+  // Note: if the policy field is set to SCHED_DEADLINE then this field should be empty.
+  // Otherwise the call to set CPU affinity will fail, see
+  // https://docs.kernel.org/scheduler/sched-deadline.html#tasks-cpu-affinity.
+  repeated uint32 cpu_affinity_ids = 8;
+}
