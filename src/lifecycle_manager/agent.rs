@@ -639,7 +639,12 @@ impl Agent {
         self.service_bundle_process_identifiers.insert(to_local(fqin_aidl), process_identifier);
 
         // Waiting for service bundle runner process to register itself (see `register_service`).
-        if let Err(e) = launch_receiver.recv_timeout(PROCESS_REGISTRATION_TIMEOUT) {
+        let launch_signal = launch_receiver.recv_timeout(PROCESS_REGISTRATION_TIMEOUT);
+        // Regardless of whether we received signal within expected timeout or not,
+        // we don't expect any more signals at this point.
+        drop(launch_receiver);
+
+        if let Err(e) = launch_signal {
             self.service_bundle_process_identifiers.remove(&to_local(fqin_aidl));
             if let Some((_, mut sb)) = self.service_bundles.remove(fqin_aidl) {
                 let _ = sb.process.terminate();
