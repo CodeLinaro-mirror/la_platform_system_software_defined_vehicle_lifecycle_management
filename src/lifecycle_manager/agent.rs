@@ -22,9 +22,9 @@ use crate::lifecycle_manager::service_process::Process;
 use crate::lifecycle_manager::service_process::ProcessLauncher;
 
 use binder::ThreadState;
+use google_sdv_identity::aidl::google::sdv::identity::LocalServiceFqin::LocalServiceFqin as LocalServiceFqinAidl;
 use google_sdv_identity::aidl::google::sdv::identity::ProcessIdentifier::ProcessIdentifier;
 use google_sdv_identity::aidl::google::sdv::identity::ServiceFqin::ServiceFqin as ServiceFqinAidl;
-use google_sdv_service_bundles_identity::aidl::google::sdv::service_bundles::identity::LocalServiceFqin::LocalServiceFqin as LocalServiceFqinAidl;
 use google_sdv_lifecycle_crash_notification_aidl::aidl::google::sdv::lifecycle::internal::crash_notification::IServiceBundleCrashNotificationCallback::IServiceBundleCrashNotificationCallback;
 
 use sdv_comms_id::ServiceFqin;
