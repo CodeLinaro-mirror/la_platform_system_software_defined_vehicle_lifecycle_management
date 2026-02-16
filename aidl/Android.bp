@@ -85,37 +85,3 @@ aidl_interface {
         },
     },
 }
-
-aidl_interface {
-    name: "google.sdv.service_bundles.identity",
-    srcs: [
-        "google/sdv/service_bundles/**/*.aidl",
-    ],
-    imports: [
-        "google.sdv.identity-V2",
-    ],
-    // Only used within the system_ext partition:
-    // Hosted by: sdv_lifecycle_agent
-    // Called by: sdv_sd_agent, on SDV Core
-    system_ext_specific: true,
-    unstable: true,
-    owner: "google",
-    backend: {
-        cpp: {
-            enabled: false,
-        },
-        java: {
-            enabled: false,
-        },
-        ndk: {
-            enabled: false,
-        },
-        rust: {
-            enabled: true,
-            gen_mockall: true,
-            additional_rustlibs: [
-                "libmockall",
-            ],
-        },
-    },
-}

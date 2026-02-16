@@ -33,13 +33,14 @@ rust_defaults {
         // SDV error status and result APIs.
         "libsdv_status_rs",
         // --- AIDL/Binder APIs --
+        // For implementing a IIdentityVerifier service.
+        "google.sdv.identity.internal-V1-rust",
         // Lifecycle manager to service bundles AIDL.
         "google.sdv.lifecycle-V2-rust",
         // Lifecycle manager API
         "google.sdv.lifecycle_manager-rust",
         // Crash notification AIDL API.
         "google.sdv.lifecycle.crash-notification-aidl-rust",
-        "google.sdv.service_bundles.identity-rust",
         // Service Bundles registry provides the set of Bundles metadata,
         // including path to a service bundle binary.
         "google.sdv.service_bundles_registry-V2-rust",
