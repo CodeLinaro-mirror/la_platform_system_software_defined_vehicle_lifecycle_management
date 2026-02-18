@@ -43,7 +43,7 @@ rust_defaults {
         "google.sdv.lifecycle.crash-notification-aidl-rust",
         // Service Bundles registry provides the set of Bundles metadata,
         // including path to a service bundle binary.
-        "google.sdv.service_bundles_registry-V2-rust",
+        "google.sdv.service_bundles_registry-V3-rust",
         // Lifecycle manager uses ServiceFqin as part of internal API.
         "google.sdv.identity-V2-rust",
         // --- 3rd parties --
