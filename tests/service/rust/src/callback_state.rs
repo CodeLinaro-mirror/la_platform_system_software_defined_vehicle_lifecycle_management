@@ -14,12 +14,16 @@
  * limitations under the License.
  */
 
+use binder::Strong;
+use google_sdv_lifecycle_test::aidl::google::sdv::lifecycle::test::ISigtermReceivedCallback::ISigtermReceivedCallback;
+
 /// Contains the state of the service buncle lifecycle callback methods, whether methods were called or not
 #[derive(Default)]
 pub struct CallbackState {
     pub on_create_called: bool,
     pub on_start_called: bool,
     pub on_stop_called: bool,
+    pub sigterm_received_callback: Option<Strong<dyn ISigtermReceivedCallback>>,
 }
 
 impl CallbackState {
