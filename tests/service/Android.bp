@@ -42,6 +42,7 @@ rust_library {
         "libsdv_log_rust",
         "liblog_rust",
         "libsdv_comms_rs",
+        "libnix",
     ],
     min_sdk_version: "34",
 }

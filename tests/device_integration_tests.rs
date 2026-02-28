@@ -28,9 +28,34 @@ mod tests {
     use google_sdv_lifecycle_test::aidl::google::sdv::lifecycle::test::IServiceCallbackVerifier::{
         BpServiceCallbackVerifier, IServiceCallbackVerifier,
     };
+    use google_sdv_lifecycle_test::aidl::google::sdv::lifecycle::test::ISigtermReceivedCallback::{
+        BnSigtermReceivedCallback, ISigtermReceivedCallback,
+    };
     use named_lock::NamedLock;
     use std::panic;
+    use std::sync::{Arc, Mutex};
     use std::{thread, time::Duration};
+
+    /// Binder callback implementation used to verify that service bundle notified this test
+    /// executable that it a SIGTERM signal during test execution.
+    struct SigtermReceivedCallback {
+        received: Arc<Mutex<bool>>,
+    }
+
+    impl SigtermReceivedCallback {
+        fn new(received: Arc<Mutex<bool>>) -> Self {
+            Self { received }
+        }
+    }
+
+    impl binder::Interface for SigtermReceivedCallback {}
+
+    impl ISigtermReceivedCallback for SigtermReceivedCallback {
+        fn onSigtermReceived(&self) -> binder::Result<()> {
+            *self.received.lock().unwrap() = true;
+            Ok(())
+        }
+    }
 
     // C++ service bundle binary to be executed in this test suite
     // cfg is a compiler flag that is provided by soong test target
@@ -159,6 +184,46 @@ mod tests {
             let result = test_service.onStopCalled();
             assert!(result.is_ok());
             assert!(result.unwrap());
+        });
+    }
+
+    #[test]
+    fn test_service_sigterm_received_on_shutdown() {
+        test_launch_service(|| {
+            // GIVEN
+            let test_service = get_test_service();
+            let lifecycle_manager = get_lifecycle_manager();
+            let fqin = get_service_bundle_fqin();
+
+            let sigterm_received = Arc::new(Mutex::new(false));
+            let callback = BnSigtermReceivedCallback::new_binder(
+                SigtermReceivedCallback::new(sigterm_received.clone()),
+                binder::BinderFeatures::default(),
+            );
+
+            let result = test_service.registerSigtermReceivedCallback(&callback);
+            assert_eq!(result, Ok(()));
+
+            // Start the thread pool, if it hasn't been started already, so the
+            // SigtermReceivedCallback has a thread where it can execute.
+            binder::ProcessState::start_thread_pool();
+
+            // WHEN
+            let result = lifecycle_manager.shutdownService(&fqin);
+            assert_eq!(result, Ok(()));
+
+            // THEN
+            // wait for SIGTERM to be received (Agent::shutdown_service sends it)
+            let mut received = false;
+            for _ in 1..40 {
+                received = *sigterm_received.lock().unwrap();
+                if received {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+
+            assert!(received, "SIGTERM signal was not received by the service");
         });
     }
 
