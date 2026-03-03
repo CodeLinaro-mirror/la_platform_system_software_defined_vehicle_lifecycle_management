@@ -14,6 +14,8 @@
 
 package google.sdv.lifecycle.test;
 
+import google.sdv.lifecycle.test.ISigtermReceivedCallback;
+
 /**
  * Interface that is used in tests to verify that certain methods were called during service
  * execution.
@@ -33,4 +35,9 @@ interface IServiceCallbackVerifier {
      * Checks whether service onStop method was called
      */
     boolean onStopCalled();
+
+    /**
+     * Registers a callback that is called when SIGTERM signal is received
+     */
+    void registerSigtermReceivedCallback(in ISigtermReceivedCallback callback);
 }
