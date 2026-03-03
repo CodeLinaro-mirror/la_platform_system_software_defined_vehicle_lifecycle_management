@@ -63,7 +63,7 @@ mod tests {
     fn get_service_bundle_fqin() -> ServiceFqin {
         ServiceFqin {
             sdvVmName: "test-vm-name".to_owned(),
-            sdvPackageName: "com.sdv.google.sample.lifecycle.apex".to_owned(),
+            sdvPackageName: "com.android.sdv.sample.lifecycle".to_owned(),
             serviceBundleName: "LifecycleCppTestServiceBundle".to_owned(),
             serviceInstanceName: "test-instance-name".to_owned(),
         }
@@ -75,7 +75,7 @@ mod tests {
     fn get_service_bundle_fqin() -> ServiceFqin {
         ServiceFqin {
             sdvVmName: "test-vm-name".to_owned(),
-            sdvPackageName: "com.sdv.google.sample.lifecycle.apex".to_owned(),
+            sdvPackageName: "com.android.sdv.sample.lifecycle".to_owned(),
             serviceBundleName: "LifecycleRustTestServiceBundle".to_owned(),
             serviceInstanceName: "test-instance-name".to_owned(),
         }
