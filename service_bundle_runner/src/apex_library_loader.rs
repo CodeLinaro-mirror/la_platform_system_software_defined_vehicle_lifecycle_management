@@ -156,7 +156,7 @@ pub mod tests {
     #[test]
     fn test_apex_library_loader_fails_when_attempts_to_load_from_non_existing_apex() {
         let lib = ApexLibraryLoader::new(
-            "/apex/com.sdv.google.sample.lifecycle.apex/lib64/liboem_rust_multi_bundle_sample.so",
+            "/apex/com.android.sdv.sample.lifecycle/lib64/liboem_rust_multi_bundle_sample.so",
             "com.android.sdv.samples.lm.nonexisting",
         );
         assert!(lib.is_err());
@@ -165,8 +165,8 @@ pub mod tests {
     #[test]
     fn test_apex_library_loader_fails_when_provided_lib_path_with_nul_chars() {
         let lib = ApexLibraryLoader::new(
-            "/apex/com.sdv.google.sample.lifecycle.apex\0/lib64/liboem_rust_multi_bundle_sample.so",
-            "com.sdv.google.sample.lifecycle.apex",
+            "/apex/com.android.sdv.sample.lifecycle\0/lib64/liboem_rust_multi_bundle_sample.so",
+            "com.android.sdv.sample.lifecycle",
         );
         assert!(lib.is_err());
     }
@@ -174,7 +174,7 @@ pub mod tests {
     #[test]
     fn test_apex_library_loader_fails_when_provided_apex_name_with_nul_chars() {
         let lib = ApexLibraryLoader::new(
-            "/apex/com.sdv.google.sample.lifecycle.apex/lib64/liboem_rust_multi_bundle_sample.so",
+            "/apex/com.android.sdv.sample.lifecycle/lib64/liboem_rust_multi_bundle_sample.so",
             "com.sdv.google.sample.lifecycle\0.apex",
         );
         assert!(lib.is_err());
@@ -182,16 +182,15 @@ pub mod tests {
 
     #[test]
     fn test_apex_library_loader_fails_when_attempts_to_load_non_existing_library() {
-        let lib =
-            ApexLibraryLoader::new("lib64/non_existing", "com.sdv.google.sample.lifecycle.apex");
+        let lib = ApexLibraryLoader::new("lib64/non_existing", "com.android.sdv.sample.lifecycle");
         assert!(lib.is_err());
     }
 
     #[test]
     fn test_apex_library_loader_loads_library_from_apex_successfully() {
         let lib = ApexLibraryLoader::new(
-            "/apex/com.sdv.google.sample.lifecycle.apex/lib64/liboem_rust_multi_bundle_sample.so",
-            "com.sdv.google.sample.lifecycle.apex",
+            "/apex/com.android.sdv.sample.lifecycle/lib64/liboem_rust_multi_bundle_sample.so",
+            "com.android.sdv.sample.lifecycle",
         );
         assert!(lib.is_ok());
     }
@@ -199,8 +198,8 @@ pub mod tests {
     #[test]
     fn test_apex_library_loader_fails_to_load_non_existing_symbol() {
         let lib = ApexLibraryLoader::new(
-            "/apex/com.sdv.google.sample.lifecycle.apex/lib64/liboem_rust_multi_bundle_sample.so",
-            "com.sdv.google.sample.lifecycle.apex",
+            "/apex/com.android.sdv.sample.lifecycle/lib64/liboem_rust_multi_bundle_sample.so",
+            "com.android.sdv.sample.lifecycle",
         );
         assert!(lib.is_ok());
 
@@ -214,8 +213,8 @@ pub mod tests {
     #[test]
     fn test_apex_library_loader_loads_symbol_successfully() {
         let lib = ApexLibraryLoader::new(
-            "/apex/com.sdv.google.sample.lifecycle.apex/lib64/liboem_rust_multi_bundle_sample.so",
-            "com.sdv.google.sample.lifecycle.apex",
+            "/apex/com.android.sdv.sample.lifecycle/lib64/liboem_rust_multi_bundle_sample.so",
+            "com.android.sdv.sample.lifecycle",
         );
         assert!(lib.is_ok());
 
