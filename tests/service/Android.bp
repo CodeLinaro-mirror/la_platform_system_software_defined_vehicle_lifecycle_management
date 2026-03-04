@@ -16,12 +16,6 @@ package {
     default_applicable_licenses: ["Android-Apache-2.0"],
 }
 
-vintf_fragment {
-    name: "google.sdv.lifecycle.test-service.xml",
-    src: "google.sdv.lifecycle.test-service.xml",
-    product_specific: true,
-}
-
 // Defines Rust version of the service bundle test shared library to be used in integration tests.
 rust_library {
     name: "liblifecycle_rust_service_bundle_test",
@@ -34,7 +28,6 @@ rust_library {
         "//apex_available:platform",
         "//apex_available:anyapex",
     ],
-    vintf_fragment_modules: ["google.sdv.lifecycle.test-service.xml"],
     rustlibs: [
         "libsdv_lifecycle_client_rust",
         "google.sdv.lifecycle.test-rust",
@@ -42,6 +35,7 @@ rust_library {
         "libsdv_log_rust",
         "liblog_rust",
         "libsdv_comms_rs",
+        "libnix",
     ],
     min_sdk_version: "34",
 }

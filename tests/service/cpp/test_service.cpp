@@ -21,16 +21,53 @@
 #include <sdv/logging.h>
 #include <sdv/sb_macro.h>
 
+#include <atomic>
+#include <csignal>
 #include <iostream>
+#include <thread>
 
 #include <sdv/context.hpp>
 
 REGISTER_SERVICE_BUNDLE(TestServiceBundle);
 
+static std::atomic<bool> sigterm_received(false);
+
+void handle_sigterm(int /*signal*/) {
+    // Signal handlers must be async-signal-safe to avoid deadlocks or undefined behavior.
+    // Therefore, we only set an atomic flag here and perform the Binder notification in a
+    // background thread.
+    sigterm_received.store(true);
+}
+
+void watch_sigterm_received(std::shared_ptr<CallbackVerifier> verifier) {
+    while (!sigterm_received.load()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    LOG(INFO) << "Background thread detected SIGTERM, notifying callback...";
+    auto callback = verifier->getSigtermCallback();
+    if (callback) {
+        auto status = callback->onSigtermReceived();
+        if (!status.isOk()) {
+            LOG(ERROR) << "Failed to notify SIGTERM received: " << status.getDescription();
+        } else {
+            LOG(INFO) << "Successfully notified test of SIGTERM";
+        }
+    } else {
+        LOG(ERROR) << "SIGTERM received but no callback was registered!";
+    }
+}
+
 TestServiceBundle::TestServiceBundle(sdv_comms::ctx::Context context) :
       ServiceBundle(context),
       service_callback_verifier(ndk::SharedRefBase::make<CallbackVerifier>()) {
     ABinderProcess_startThreadPool();
+
+    // Register SIGTERM handler
+    std::signal(SIGTERM, handle_sigterm);
+
+    // Watch for SIGTERM in a background thread and notify the test.
+    std::thread(watch_sigterm_received, service_callback_verifier).detach();
 
     service_callback_verifier->setOnCreateCalled(true);
 

@@ -40,3 +40,15 @@ ndk::ScopedAStatus CallbackVerifier::onStopCalled(bool* out) {
     *out = on_stop_called;
     return ndk::ScopedAStatus::ok();
 }
+
+ndk::ScopedAStatus CallbackVerifier::registerSigtermReceivedCallback(
+        const std::shared_ptr<aidl::google::sdv::lifecycle::test::ISigtermReceivedCallback>&
+                in_callback) {
+    sigterm_callback = in_callback;
+    return ndk::ScopedAStatus::ok();
+}
+
+std::shared_ptr<aidl::google::sdv::lifecycle::test::ISigtermReceivedCallback>
+CallbackVerifier::getSigtermCallback() {
+    return sigterm_callback;
+}
