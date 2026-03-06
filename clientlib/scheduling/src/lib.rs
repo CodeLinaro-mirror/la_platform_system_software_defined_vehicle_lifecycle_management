@@ -73,7 +73,7 @@ mod tests {
     #[test]
     fn test_get_scheduling_configuration_returns_error_on_non_existing_bundle_name() {
         let fqin = ServiceFqin::from_str(
-            "vm:com.sdv.google.sample.lifecycle.apex\
+            "vm:com.android.sdv.sample.lifecycle\
             .NonExistingBundle/sample",
         )
         .unwrap();
@@ -85,7 +85,7 @@ mod tests {
     #[test]
     fn test_get_scheduling_configuration_returns_sched_config_on_correct_fqin() {
         let fqin = ServiceFqin::from_str(
-            "vm:com.sdv.google.sample.lifecycle.apex\
+            "vm:com.android.sdv.sample.lifecycle\
             .LifecycleRustDeadlineSchedServiceBundle/instance",
         )
         .unwrap();
@@ -108,7 +108,7 @@ mod tests {
     #[test]
     fn test_get_scheduling_configuration_returns_affinity_config_on_correct_fqin() {
         let fqin = ServiceFqin::from_str(
-            "vm:com.sdv.google.sample.lifecycle.apex\
+            "vm:com.android.sdv.sample.lifecycle\
             .LifecycleRustAffinitySchedServiceBundle/instance",
         )
         .unwrap();
