@@ -126,6 +126,9 @@ pub struct Agent {
     data_dir_mutex: Mutex<()>,
     // Binder callbacks to be invoked when service bundle crash is detected
     crash_callbacks: Arc<Mutex<HashMap<u32, Strong<dyn IServiceBundleCrashNotificationCallback>>>>,
+    // Field that allows timeout injection for test purposes.
+    #[cfg(test)]
+    test_service_registration_delay: Duration,
 }
 
 // Qualified Service Bundle name (package name + service bundle name),
@@ -580,6 +583,7 @@ impl Agent {
         selinux_context_map: HashMap<String, CString>,
         user_id_generator: Box<dyn UserIdGenerator + Send + Sync>,
         data_dir_root_path: PathBuf,
+        #[cfg(test)] test_service_registration_delay: Duration,
     ) -> Agent {
         let available_service_bundles_metadata = available_service_bundles_metadata
             .into_iter()
@@ -607,6 +611,8 @@ impl Agent {
             data_dir_root_path,
             data_dir_mutex: Mutex::new(()),
             crash_callbacks: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(test)]
+            test_service_registration_delay,
         }
     }
 
@@ -835,6 +841,9 @@ impl Agent {
         };
         let _ = service_bundle.get_mut().binder.insert(sb_binder);
 
+        #[cfg(test)]
+        std::thread::sleep(self.test_service_registration_delay);
+
         debug!("Service bundle {fqin:?} is created, notifying pending launch_service");
         if let Err(why) = service_bundle.get().launch_sender.send(()) {
             return SdvStatus::with_cause_and_message(
@@ -945,6 +954,8 @@ impl Agent {
             selinux_context_map,
             Box::new(user_id_generator),
             data_dir_root_path,
+            #[cfg(test)]
+            Duration::ZERO,
         ));
 
         ServiceProcess::add(Arc::clone(&agent))?;
@@ -1066,12 +1077,25 @@ mod tests {
         metadata: Vec<ServiceBundleMetadataAidl>,
         user_id_generator: Box<dyn UserIdGenerator + Send + Sync>,
     ) -> (Arc<Agent>, TempDir) {
+        create_test_agent_with_temp_datadir_and_registration_delay(
+            metadata,
+            user_id_generator,
+            Duration::ZERO,
+        )
+    }
+
+    fn create_test_agent_with_temp_datadir_and_registration_delay(
+        metadata: Vec<ServiceBundleMetadataAidl>,
+        user_id_generator: Box<dyn UserIdGenerator + Send + Sync>,
+        test_service_registration_delay: Duration,
+    ) -> (Arc<Agent>, TempDir) {
         let temp_dir = tempfile::tempdir().unwrap();
         let agent = Arc::new(Agent::new(
             metadata,
             HashMap::new(),
             user_id_generator,
             temp_dir.path().to_path_buf(),
+            test_service_registration_delay,
         ));
         (agent, temp_dir)
     }
@@ -1195,6 +1219,49 @@ mod tests {
             agent.register_service(&fqin, mocked_service_ref, Box::new(mocked_crash_handler));
 
         assert!(result.is_err());
+    }
+
+    // Equivalent of 'test_register_service_succeeds_if_called_after_service_launched', but using Agent
+    // with injected registration delay to verify that the deadlock fix is working
+    #[test]
+    fn test_register_service_deadlock_scenario_b477798129() {
+        let mut mock_user_id_generator = Box::new(MockUserIdGenerator::new());
+        mock_user_id_generator.expect_get_or_generate_user_id_for_fqin().returning(|_| Ok(0));
+
+        let fqin = create_test_fqin("Test");
+        let sb_metadata = create_test_service_bundle_metadata(&fqin);
+        let (agent, _temp_dir) = create_test_agent_with_temp_datadir_and_registration_delay(
+            vec![sb_metadata.clone()],
+            mock_user_id_generator,
+            PROCESS_REGISTRATION_TIMEOUT.saturating_add(Duration::from_secs(1)),
+        );
+
+        let mut mock_process = MockProcess::new();
+        mock_process.expect_id().return_const(10u32);
+        mock_process.expect_terminate().returning(|| Ok(()));
+        let mut mock_process_launcher = MockProcessLauncher::new();
+        let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+            child_launch_sender.send(()).unwrap();
+            Ok(Box::new(mock_process))
+        });
+
+        let fqin_clone = fqin.clone();
+        let agent_clone = agent.clone();
+        let launch_join_handle = thread::spawn(move || {
+            agent_clone.launch_service(&fqin_clone, Arc::new(mock_process_launcher))
+        });
+
+        let mut mocked_crash_handler = MockIServiceBundleCrashHandler::new();
+        mocked_crash_handler.expect_register_crash_callback().returning(|_| Ok(()));
+        let mut mocked_service = MockIService::new();
+        mocked_service.expect_onCreate().returning(|| Ok(()));
+        mocked_service.expect_onStart().returning(|| Ok(()));
+        let mocked_service_ref: Strong<dyn IService> =
+            BnService::new_binder(mocked_service, BinderFeatures::default());
+        child_launch_receiver.recv().unwrap();
+        let _ = agent.register_service(&fqin, mocked_service_ref, Box::new(mocked_crash_handler));
+        let _ = launch_join_handle.join().unwrap();
     }
 
     #[test]
