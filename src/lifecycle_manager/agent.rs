@@ -22,7 +22,7 @@ use crate::lifecycle_manager::service_bundle_state::ServiceBundleState;
 use crate::lifecycle_manager::service_process::Process;
 use crate::lifecycle_manager::service_process::ProcessLauncher;
 
-use binder::ThreadState;
+use binder::{IBinder, ThreadState};
 use google_sdv_identity::aidl::google::sdv::identity::LocalServiceFqin::LocalServiceFqin as LocalServiceFqinAidl;
 use google_sdv_identity::aidl::google::sdv::identity::ProcessIdentifier::ProcessIdentifier;
 use google_sdv_identity::aidl::google::sdv::identity::ServiceFqin::ServiceFqin as ServiceFqinAidl;
@@ -115,7 +115,7 @@ pub struct Agent {
     available_service_bundles_metadata: HashMap<ServiceBundleId, ServiceBundleMetadata>,
     // DashMap stores each bundle in `shards`, with RwLock per shard.
     // It allows to concurrently read one shard of bundles and modify another shard of bundles.
-    service_bundles: Arc<DashMap<ServiceFqinAidl, ServiceBundle>>,
+    service_bundles: DashMap<ServiceFqinAidl, ServiceBundle>,
     // A DashMap maintained for the purpose of implementing `verify_fqin_for_process()`. Contains
     // the same keys `service_bundles` with the same lifetime. The reason for not merging the
     // values stored in `service_bundle_process_identifiers` into `service_bundles` is that the
@@ -123,7 +123,7 @@ pub struct Agent {
     // binder calls that would block `verify_fqin_for_process()`. In contrast, the `shards` in
     // `service_bundle_process_identifiers` are only locked briefly while inserting/removing an
     // element.
-    service_bundle_process_identifiers: Arc<DashMap<LocalServiceFqinAidl, ProcessIdentifier>>,
+    service_bundle_process_identifiers: DashMap<LocalServiceFqinAidl, ProcessIdentifier>,
     // Mapping between service bundle and SELinux domain
     selinux_context_map: HashMap<String, CString>,
     // Scheduling presets mapping
@@ -518,8 +518,19 @@ impl LmAgent for Agent {
                 Ok(false)
             }
             Ok(_) => {
-                debug!("Service bundle {service_bundle_name} process is running");
-                Ok(true)
+                if service_bundle
+                    .binder
+                    .as_ref()
+                    .is_some_and(|binder| binder.binder.as_binder().ping_binder().is_ok())
+                {
+                    debug!("Service bundle {service_bundle_name} process is running and binder is alive");
+                    return Ok(true);
+                }
+                warn!("Process for {service_bundle_name} is running, but binder is not alive.");
+                if let Err(e) = service_bundle.process.kill() {
+                    warn!("Could not kill service{service_bundle_name}: {e}");
+                }
+                Ok(false)
             }
             Err(e) => {
                 warn!("can't try_wait child: {e}");
@@ -622,8 +633,8 @@ impl Agent {
 
         Agent {
             available_service_bundles_metadata,
-            service_bundles: Arc::new(DashMap::new()),
-            service_bundle_process_identifiers: Arc::new(DashMap::new()),
+            service_bundles: DashMap::new(),
+            service_bundle_process_identifiers: DashMap::new(),
             selinux_context_map,
             scheduling_presets,
             user_id_generator,
@@ -909,23 +920,9 @@ impl Agent {
 
         let fqin_clone = fqin.clone();
         let crash_callbacks = self.crash_callbacks.clone();
-        let bundles_clone = self.service_bundles.clone();
-        let service_bundle_process_identifiers_clone =
-            self.service_bundle_process_identifiers.clone();
         let callback = move || {
-            debug!("Oops, {fqin_clone:?} process has crashed. Cleaning up bundle data.");
-
-            // Bundle has crashed, make sure we clean up to avoid phantom data.
-            service_bundle_process_identifiers_clone.remove(&to_local(&fqin_clone));
-            if let Some((_, mut service_bundle)) = bundles_clone.remove(&fqin_clone) {
-                info!("Killing {fqin_clone:?} after a crash.");
-                // We kill the process as there were cases where process was still running after crash.
-                if let Err(e) = service_bundle.process.kill() {
-                    warn!("Could not kill service {fqin_clone:?}: {e}");
-                }
-            }
-
             debug!("Oops, {fqin_clone:?} process has crashed. Notifying all crash subscribers.");
+
             let crash_callbacks = crash_callbacks.lock().unwrap();
 
             for (caller_uid, callback) in &*crash_callbacks {
@@ -2290,6 +2287,7 @@ mod tests {
         mock_process.expect_signal_continue().returning(|| Ok(()));
         mock_process.expect_terminate().returning(|| Ok(()));
         mock_process.expect_try_wait().returning(|| Ok(None));
+        mock_process.expect_kill().times(1).returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
         mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
@@ -2318,12 +2316,18 @@ mod tests {
             agent.register_service(&fqin, mocked_service_ref, Box::new(mocked_crash_handler));
         let _ = launch_join_handle.join().unwrap();
         // WHEN
+        // Shutdown will remove the binder from the service_bundle, so next we call
+        // is_service_running the binder check will fail.
         let result = agent.shutdown_service(&fqin);
         assert!(result.is_err());
         // THEN
+        // A failed onDestroy leaves the agent in an inconsistent state.
+        // get_service_bundle_state detects this, cleans up, and returns a NotFound error.
         let state = agent.get_service_bundle_state(&fqin);
-        assert!(state.is_ok());
-        assert_eq!(state.unwrap(), ServiceBundleState::Created);
+        assert!(state.is_err());
+        assert_eq!(state.unwrap_err().status_code(), SdvStatusCode::NotFound);
+        assert!(!agent.service_bundles.contains_key(&fqin));
+        assert!(!agent.service_bundle_process_identifiers.contains_key(&to_local(&fqin)));
     }
 
     #[test]
@@ -2531,7 +2535,7 @@ mod tests {
         let (agent, _temp_dir) =
             create_test_agent_with_temp_datadir(vec![sb_metadata.clone()], mock_user_id_generator);
         let mut mock_process = MockProcess::new();
-        mock_process.expect_kill().times(1).returning(|| Ok(()));
+        mock_process.expect_kill().returning(|| Ok(()));
         mock_process.expect_id().returning(|| 10u32);
         mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
@@ -2546,12 +2550,8 @@ mod tests {
             agent_clone.launch_service(&fqin_clone, Arc::new(mock_process_launcher))
         });
 
-        let (tx, rx) = sync_channel(0);
         let mut mocked_crash_handler_callback = MockIServiceBundleCrashNotificationCallback::new();
-        mocked_crash_handler_callback.expect_onServiceBundleCrash().times(1).returning(move |_| {
-            tx.send(()).unwrap();
-            Ok(())
-        });
+        mocked_crash_handler_callback.expect_onServiceBundleCrash().times(1).returning(|_| Ok(()));
         let mocked_crash_handler_callback_ref: Strong<dyn IServiceBundleCrashNotificationCallback> =
             BnServiceBundleCrashNotificationCallback::new_binder(
                 mocked_crash_handler_callback,
@@ -2563,14 +2563,10 @@ mod tests {
         assert!(result.is_ok());
 
         let mut mock_crash_handler = MockIServiceBundleCrashHandler::new();
-        mock_crash_handler.expect_register_crash_callback().times(1).returning(move |c| {
-            // We simulate calling a register crash callback here
+        mock_crash_handler.expect_register_crash_callback().returning(|c| {
+            // we simulate calling a register crash callback here
             // as if it was called by binder on the crash of service bundle
-            // We spawn a thread to avoid a deadlock, as the callback will try to lock
-            // the service_bundles map, which is already locked by register_service.
-            // In real scenario, the callback is called from a different binder thread, so there's no deadlock.
-            #[allow(clippy::redundant_closure)]
-            thread::spawn(move || c());
+            c();
             Ok(())
         });
         let mut mocked_service = MockIService::new();
@@ -2581,14 +2577,6 @@ mod tests {
         let _result =
             agent.register_service(&fqin, mocked_service_ref, Box::new(mock_crash_handler));
         let _ = launch_join_handle.join().unwrap();
-
-        // Wait for the crash callback to be executed in the spawned thread.
-        rx.recv_timeout(Duration::from_secs(5))
-            .expect("Crash callback was not called within timeout");
-
-        // Verify that the service bundle and its process identifier have been cleaned up.
-        assert!(!agent.service_bundles.contains_key(&fqin));
-        assert!(!agent.service_bundle_process_identifiers.contains_key(&to_local(&fqin)));
     }
 
     #[test]
@@ -2632,19 +2620,11 @@ mod tests {
         let result = agent.unsubscribe_to_crash_notification(caller_uid);
         assert!(result.is_ok());
 
-        let (tx, rx) = sync_channel(0);
         let mut mock_crash_handler = MockIServiceBundleCrashHandler::new();
-        mock_crash_handler.expect_register_crash_callback().times(1).returning(move |c| {
+        mock_crash_handler.expect_register_crash_callback().returning(|c| {
             // we simulate calling a register crash callback here
             // as if it was called by binder on the crash of service bundle
-            // We spawn a thread to avoid a deadlock, as the callback will try to lock
-            // the service_bundles map, which is already locked by register_service.
-            // In real scenario, the callback is called from a different binder thread, so there's no deadlock.
-            let tx_clone = tx.clone();
-            thread::spawn(move || {
-                c();
-                tx_clone.send(()).unwrap();
-            });
+            c();
             Ok(())
         });
         let mut mocked_service = MockIService::new();
@@ -2655,10 +2635,6 @@ mod tests {
         let _result =
             agent.register_service(&fqin, mocked_service_ref, Box::new(mock_crash_handler));
         let _ = launch_join_handle.join().unwrap();
-
-        // Wait for the crash callback to be executed in the spawned thread.
-        rx.recv_timeout(Duration::from_secs(5))
-            .expect("Crash callback was not called within timeout");
     }
 
     #[test]
@@ -3048,8 +3024,8 @@ mod tests {
 
         let agent = Agent {
             available_service_bundles_metadata: HashMap::new(),
-            service_bundles: DashMap::new().into(),
-            service_bundle_process_identifiers: DashMap::new().into(),
+            service_bundles: DashMap::new(),
+            service_bundle_process_identifiers: DashMap::new(),
             selinux_context_map: HashMap::new(),
             scheduling_presets: presets,
             user_id_generator: Box::new(MockUserIdGenerator::new()),
