@@ -16,7 +16,7 @@
 //! The library allows to read own scheduling metadata from apex and be propagated
 //! to the service bundle library.
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use protobuf::text_format::parse_from_str;
 use std::path::PathBuf;
 
@@ -28,27 +28,36 @@ use sdv_service_bundles_scheduling_proto::sdv_service_bundles_scheduling::Deadli
 // The path to the apex mounted folder.
 const APEX_ROOT_PATH: &str = "/apex";
 
-/// Provide the SDV scheduling metadata for the service bundle with `service_fqin`.
+// Provide the SDV scheduling metadata for the service bundle with `service_fqin`.
 /// In case of errors, provide anyhow::Result.
 pub fn get_scheduling_configuration(
     service_fqin: &ServiceFqin,
 ) -> Result<DeadlineSchedulingConfiguration> {
-    let path =
-        sdv_service_bundle_metadata::get_current_apex_service_bundles_metadata(service_fqin)?
-            .scheduling_config_path;
-    let Some(ref relative_path) = path else {
-        bail!("No scheduling configuration is provided for {service_fqin}");
-    };
+    let metadata =
+        sdv_service_bundle_metadata::get_current_apex_service_bundles_metadata(service_fqin)?;
+    let relative_path = metadata
+        .scheduling_config_path
+        .as_ref()
+        .context(format!("No scheduling configuration is provided for {service_fqin}"))?;
+    get_scheduling_configuration_from_package(service_fqin.get_sdv_package_name(), relative_path)
+}
+
+/// Provide the SDV scheduling metadata from `package_name` and `relative_path`.
+pub fn get_scheduling_configuration_from_package(
+    package_name: &str,
+    relative_path: &str,
+) -> Result<DeadlineSchedulingConfiguration> {
     // Build an absolute path /apex/PACKAGE_NAME/config_path.
     let mut absolute_path = PathBuf::from(APEX_ROOT_PATH);
-    absolute_path.push(service_fqin.get_sdv_package_name());
+    absolute_path.push(package_name);
     absolute_path.push(relative_path);
     let configuration_text = std::fs::read_to_string(&absolute_path)
         .with_context(|| format!("Path {absolute_path:?} was not found."))?;
     let config_proto_message: DeadlineSchedulingConfiguration = parse_from_str(&configuration_text)
         .with_context(|| format!("Corrupted protobuf message in {absolute_path:?}."))?;
     ensure!(
-        !config_proto_message.thread_scheduling_configuration.is_empty(),
+        !config_proto_message.thread_scheduling_configuration.is_empty()
+            || config_proto_message.scheduling_preset_name.is_some(),
         "Empty scheduling metadata"
     );
     Ok(config_proto_message)
@@ -125,5 +134,20 @@ mod tests {
         assert!(!cpu_affinity_config.cpu_affinity_ids.is_empty());
         assert_eq!(cpu_affinity_config.cpu_affinity_ids[0], 0);
         assert_eq!(cpu_affinity_config.cpu_affinity_ids[1], 1);
+    }
+
+    #[test]
+    fn test_get_scheduling_configuration_with_preset() {
+        let fqin = ServiceFqin::from_str(
+            "vm:com.google.sdv.sample.qos_scheduling\
+            .PerformanceTesterElevated/instance",
+        )
+        .unwrap();
+
+        let config = get_scheduling_configuration(&fqin);
+        assert!(config.is_ok());
+
+        let config = config.unwrap();
+        assert_eq!(config.scheduling_preset_name, Some("ELEVATED".to_string()));
     }
 }
