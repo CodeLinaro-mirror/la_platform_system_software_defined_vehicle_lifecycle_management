@@ -135,9 +135,27 @@ pub struct Agent {
     data_dir_mutex: Mutex<()>,
     // Binder callbacks to be invoked when service bundle crash is detected
     crash_callbacks: Arc<Mutex<HashMap<u32, Strong<dyn IServiceBundleCrashNotificationCallback>>>>,
+    selinux: Box<dyn Selinux>,
     // Field that allows timeout injection for test purposes.
     #[cfg(test)]
     test_service_registration_delay: Duration,
+}
+
+/// Trait to allow mocking SELinux operations.
+#[automock]
+pub trait Selinux: Send + Sync {
+    /// Sets the SELinux security context for the next 'exec' call.
+    fn setexeccon(&self, context: &CStr) -> i32;
+}
+
+pub struct AndroidSelinux;
+
+impl Selinux for AndroidSelinux {
+    fn setexeccon(&self, context: &CStr) -> i32 {
+        // SAFETY: The 'context' CStr is guaranteed to be valid for the duration of the
+        // 'setexeccon' call.
+        unsafe { setexeccon(context.as_ptr()) }
+    }
 }
 
 // Qualified Service Bundle name (package name + service bundle name),
@@ -262,7 +280,7 @@ impl LmAgent for Agent {
         };
 
         drop(data_dir_lock);
-        self.set_selinux_domain(&fqin, scheduling_config.is_some())?;
+        self.set_selinux_domain(&fqin, scheduling_config.as_ref())?;
 
         // TODO: b/441000692 - there's a race condition for service discovery querying data from
         //       service_bundle_process_identifiers for the service bundle process being spawned
@@ -611,6 +629,7 @@ impl Agent {
         scheduling_presets: HashMap<String, SchedulingPreset>,
         user_id_generator: Box<dyn UserIdGenerator + Send + Sync>,
         data_dir_root_path: PathBuf,
+        selinux: Box<dyn Selinux>,
         #[cfg(test)] test_service_registration_delay: Duration,
     ) -> Agent {
         let available_service_bundles_metadata = available_service_bundles_metadata
@@ -641,6 +660,7 @@ impl Agent {
             data_dir_root_path,
             data_dir_mutex: Mutex::new(()),
             crash_callbacks: Arc::new(Mutex::new(HashMap::new())),
+            selinux,
             #[cfg(test)]
             test_service_registration_delay,
         }
@@ -757,27 +777,61 @@ impl Agent {
         Ok(())
     }
 
-    fn set_selinux_domain(&self, fqin: &ServiceFqin, sched_enabled: bool) -> SdvResult<()> {
+    fn calculate_selinux_domain(
+        &self,
+        fqin: &ServiceFqin,
+        scheduling_config: Option<&DeadlineSchedulingConfiguration>,
+    ) -> &CStr {
         let service_bundle_package_name = fqin.package_name().name();
         let service_bundle_name = fqin.service_name().name();
         let service_bundle_package_and_name =
             format!("{service_bundle_package_name}.{service_bundle_name}");
-        let default_domain = SERVICE_BUNDLE_DEFAULT_DOMAIN.to_owned();
-        let scheduling_enabled_domain = SERVICE_BUNDLE_SCHEDULING_ENABLED_DOMAIN.to_owned();
-        let selinux_domain: &CStr =
-            self.selinux_context_map.get(&service_bundle_package_and_name).unwrap_or({
-                if sched_enabled {
-                    &scheduling_enabled_domain
+
+        let default_domain = SERVICE_BUNDLE_DEFAULT_DOMAIN;
+        let priority_domain = SERVICE_BUNDLE_SCHEDULING_ENABLED_DOMAIN;
+
+        // The domain is selected based on the following precedence:
+        // 1. Explicit override from the SELinux context map (if present).
+        // 2. Privileged domain if scheduling configuration justifies it.
+        // 3. Default untrusted domain.
+        if let Some(domain) = self.selinux_context_map.get(&service_bundle_package_and_name) {
+            domain
+        } else {
+            let is_privileged = if let Some(config) = scheduling_config {
+                if let Some(preset_name) = &config.scheduling_preset_name {
+                    // If a preset is used, the domain is privileged ONLY if the preset
+                    // explicitly allows it via the 'is_privileged' flag.
+                    self.scheduling_presets
+                        .get(preset_name)
+                        .and_then(|preset| preset.is_privileged)
+                        .unwrap_or(false)
                 } else {
-                    &default_domain
+                    // If no preset is used, but there are specific thread configurations,
+                    // we grant the priority domain to allow the service to adjust its threads.
+                    !config.thread_scheduling_configuration.is_empty()
                 }
-            });
+            } else {
+                false
+            };
 
-        debug!("Setting SELinux policy [{selinux_domain:?}]for the service bundle runner.");
+            if is_privileged {
+                priority_domain
+            } else {
+                default_domain
+            }
+        }
+    }
 
-        // SAFETY: The 'selinux_domain' CStr is guaranteed to be valid for the duration of the
-        // 'setexeccon' call.
-        let result = unsafe { setexeccon(selinux_domain.as_ptr()) };
+    fn set_selinux_domain(
+        &self,
+        fqin: &ServiceFqin,
+        scheduling_config: Option<&DeadlineSchedulingConfiguration>,
+    ) -> SdvResult<()> {
+        let selinux_domain = self.calculate_selinux_domain(fqin, scheduling_config);
+
+        debug!("Setting SELinux policy [{selinux_domain:?}] for the service bundle runner.");
+
+        let result = self.selinux.setexeccon(selinux_domain);
         if result != 0 {
             return SdvStatus::with_message(
                 SdvStatusCode::Internal,
@@ -1058,6 +1112,7 @@ impl Agent {
             lifecycle_config.scheduling_presets,
             Box::new(user_id_generator),
             data_dir_root_path,
+            Box::new(AndroidSelinux),
             #[cfg(test)]
             Duration::ZERO,
         ));
@@ -1197,15 +1252,255 @@ mod tests {
         test_service_registration_delay: Duration,
     ) -> (Arc<Agent>, TempDir) {
         let temp_dir = tempfile::tempdir().unwrap();
+        let mut mock_selinux = MockSelinux::new();
+        // By default, allow setexeccon to be called and return success (0).
+        mock_selinux.expect_setexeccon().returning(|_| 0);
+
         let agent = Arc::new(Agent::new(
             metadata,
             HashMap::new(),
             HashMap::new(),
             user_id_generator,
             temp_dir.path().to_path_buf(),
+            Box::new(mock_selinux),
             test_service_registration_delay,
         ));
         (agent, temp_dir)
+    }
+
+    #[test]
+    fn set_selinux_domain_calls_setexeccon_with_correct_domain() {
+        let mut mock_user_id_generator = Box::new(MockUserIdGenerator::new());
+        mock_user_id_generator.expect_get_or_generate_user_id_for_fqin().returning(|_| Ok(0));
+
+        let aidl_fqin = create_test_fqin("TestBundle");
+        let fqin = ServiceFqin::try_from(aidl_fqin).unwrap();
+
+        let mut mock_selinux = MockSelinux::new();
+        // VERIFY: The mock MUST be called with the priority domain when config is privileged.
+        mock_selinux
+            .expect_setexeccon()
+            .with(mockall::predicate::eq(SERVICE_BUNDLE_SCHEDULING_ENABLED_DOMAIN))
+            .times(1)
+            .returning(|_| 0);
+
+        let mut presets = HashMap::new();
+        presets.insert(
+            "PRIVILEGED".to_string(),
+            SchedulingPreset {
+                name: "PRIVILEGED".to_string(),
+                is_privileged: Some(true),
+                ..Default::default()
+            },
+        );
+
+        let agent = Agent::new(
+            vec![],
+            HashMap::new(),
+            presets,
+            mock_user_id_generator,
+            PathBuf::from("/tmp"),
+            Box::new(mock_selinux),
+            Duration::ZERO,
+        );
+
+        let config = DeadlineSchedulingConfiguration {
+            scheduling_preset_name: Some("PRIVILEGED".to_string()),
+            ..Default::default()
+        };
+
+        // This call should trigger the mock expectation.
+        let result = agent.set_selinux_domain(&fqin, Some(&config));
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn calculate_selinux_domain_returns_default_domain_when_no_config_is_provided() {
+        let mut mock_user_id_generator = Box::new(MockUserIdGenerator::new());
+        mock_user_id_generator.expect_get_or_generate_user_id_for_fqin().returning(|_| Ok(0));
+
+        let aidl_fqin = create_test_fqin("TestBundle");
+        let fqin = ServiceFqin::try_from(aidl_fqin).unwrap();
+
+        let agent = Agent::new(
+            vec![],
+            HashMap::new(),
+            HashMap::new(),
+            mock_user_id_generator,
+            PathBuf::from("/tmp"),
+            Box::new(MockSelinux::new()),
+            Duration::ZERO,
+        );
+
+        assert_eq!(agent.calculate_selinux_domain(&fqin, None), SERVICE_BUNDLE_DEFAULT_DOMAIN);
+    }
+
+    #[test]
+    fn calculate_selinux_domain_returns_priority_domain_for_privileged_preset() {
+        let mut mock_user_id_generator = Box::new(MockUserIdGenerator::new());
+        mock_user_id_generator.expect_get_or_generate_user_id_for_fqin().returning(|_| Ok(0));
+
+        let aidl_fqin = create_test_fqin("TestBundle");
+        let fqin = ServiceFqin::try_from(aidl_fqin).unwrap();
+
+        let mut presets = HashMap::new();
+        presets.insert(
+            "PRIVILEGED".to_string(),
+            SchedulingPreset {
+                name: "PRIVILEGED".to_string(),
+                is_privileged: Some(true),
+                ..Default::default()
+            },
+        );
+
+        let agent = Agent::new(
+            vec![],
+            HashMap::new(),
+            presets,
+            mock_user_id_generator,
+            PathBuf::from("/tmp"),
+            Box::new(MockSelinux::new()),
+            Duration::ZERO,
+        );
+
+        let config = DeadlineSchedulingConfiguration {
+            scheduling_preset_name: Some("PRIVILEGED".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            agent.calculate_selinux_domain(&fqin, Some(&config)),
+            SERVICE_BUNDLE_SCHEDULING_ENABLED_DOMAIN
+        );
+    }
+
+    #[test]
+    fn calculate_selinux_domain_returns_default_domain_for_non_privileged_preset() {
+        let mut mock_user_id_generator = Box::new(MockUserIdGenerator::new());
+        mock_user_id_generator.expect_get_or_generate_user_id_for_fqin().returning(|_| Ok(0));
+
+        let aidl_fqin = create_test_fqin("TestBundle");
+        let fqin = ServiceFqin::try_from(aidl_fqin).unwrap();
+
+        let mut presets = HashMap::new();
+        presets.insert(
+            "NOT_PRIVILEGED".to_string(),
+            SchedulingPreset {
+                name: "NOT_PRIVILEGED".to_string(),
+                is_privileged: Some(false),
+                ..Default::default()
+            },
+        );
+
+        let agent = Agent::new(
+            vec![],
+            HashMap::new(),
+            presets,
+            mock_user_id_generator,
+            PathBuf::from("/tmp"),
+            Box::new(MockSelinux::new()),
+            Duration::ZERO,
+        );
+
+        let config = DeadlineSchedulingConfiguration {
+            scheduling_preset_name: Some("NOT_PRIVILEGED".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            agent.calculate_selinux_domain(&fqin, Some(&config)),
+            SERVICE_BUNDLE_DEFAULT_DOMAIN
+        );
+    }
+
+    #[test]
+    fn calculate_selinux_domain_returns_default_domain_for_unknown_preset() {
+        let mut mock_user_id_generator = Box::new(MockUserIdGenerator::new());
+        mock_user_id_generator.expect_get_or_generate_user_id_for_fqin().returning(|_| Ok(0));
+
+        let aidl_fqin = create_test_fqin("TestBundle");
+        let fqin = ServiceFqin::try_from(aidl_fqin).unwrap();
+
+        let agent = Agent::new(
+            vec![],
+            HashMap::new(),
+            HashMap::new(),
+            mock_user_id_generator,
+            PathBuf::from("/tmp"),
+            Box::new(MockSelinux::new()),
+            Duration::ZERO,
+        );
+
+        let config = DeadlineSchedulingConfiguration {
+            scheduling_preset_name: Some("UNKNOWN".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            agent.calculate_selinux_domain(&fqin, Some(&config)),
+            SERVICE_BUNDLE_DEFAULT_DOMAIN
+        );
+    }
+
+    #[test]
+    fn calculate_selinux_domain_returns_priority_domain_for_direct_thread_configs_without_preset() {
+        let mut mock_user_id_generator = Box::new(MockUserIdGenerator::new());
+        mock_user_id_generator.expect_get_or_generate_user_id_for_fqin().returning(|_| Ok(0));
+
+        let aidl_fqin = create_test_fqin("TestBundle");
+        let fqin = ServiceFqin::try_from(aidl_fqin).unwrap();
+
+        let agent = Agent::new(
+            vec![],
+            HashMap::new(),
+            HashMap::new(),
+            mock_user_id_generator,
+            PathBuf::from("/tmp"),
+            Box::new(MockSelinux::new()),
+            Duration::ZERO,
+        );
+
+        let mut thread_configs = HashMap::new();
+        thread_configs.insert("main".to_string(), Default::default());
+        let config = DeadlineSchedulingConfiguration {
+            thread_scheduling_configuration: thread_configs,
+            ..Default::default()
+        };
+        assert_eq!(
+            agent.calculate_selinux_domain(&fqin, Some(&config)),
+            SERVICE_BUNDLE_SCHEDULING_ENABLED_DOMAIN
+        );
+    }
+
+    #[test]
+    fn calculate_selinux_domain_returns_override_domain_when_present_in_selinux_context_map() {
+        let mut mock_user_id_generator = Box::new(MockUserIdGenerator::new());
+        mock_user_id_generator.expect_get_or_generate_user_id_for_fqin().returning(|_| Ok(0));
+
+        let aidl_fqin = create_test_fqin("TestBundle");
+        let fqin = ServiceFqin::try_from(aidl_fqin).unwrap();
+        let fqbn = format!("{}.{}", fqin.package_name().name(), fqin.service_name().name());
+
+        let mut overrides = HashMap::new();
+        let custom_domain = CString::new("u:r:custom_domain:s0").unwrap();
+        overrides.insert(fqbn, custom_domain.clone());
+
+        let agent = Agent::new(
+            vec![],
+            overrides,
+            HashMap::new(),
+            mock_user_id_generator,
+            PathBuf::from("/tmp"),
+            Box::new(MockSelinux::new()),
+            Duration::ZERO,
+        );
+
+        // Even with a privileged config, override should take precedence
+        let mut thread_configs = HashMap::new();
+        thread_configs.insert("main".to_string(), Default::default());
+        let config = DeadlineSchedulingConfiguration {
+            thread_scheduling_configuration: thread_configs,
+            ..Default::default()
+        };
+
+        assert_eq!(agent.calculate_selinux_domain(&fqin, Some(&config)), custom_domain.as_ref());
     }
 
     #[test]
@@ -3032,6 +3327,7 @@ mod tests {
             data_dir_root_path: PathBuf::from("/tmp"),
             data_dir_mutex: Mutex::new(()),
             crash_callbacks: Arc::new(Mutex::new(HashMap::new())),
+            selinux: Box::new(MockSelinux::new()),
             #[cfg(test)]
             test_service_registration_delay: Duration::ZERO,
         };

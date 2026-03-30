@@ -16,3 +16,9 @@ scheduling_presets {
   name: "IDLE"
   thread_scheduling_configuration { nice_value: 19 }
 }
+
+scheduling_presets {
+  name: "CUSTOM"
+  thread_scheduling_configuration { nice_value: -20 }
+  is_privileged: true
+}

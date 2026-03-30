@@ -39,6 +39,10 @@ message SchedulingPreset {
   string name = 1;
   // Configuration that will be applied for the main thread.
   optional ThreadSchedulingConfiguration thread_scheduling_configuration = 2;
+
+  // Whether the preset is privileged. If true, the service bundle using this preset
+  // will be granted the "priority_service_bundle" SELinux domain.
+  optional bool is_privileged = 3;
 }
 
 message SchedulingPresets {
