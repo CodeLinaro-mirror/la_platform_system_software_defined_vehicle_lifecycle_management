@@ -15,7 +15,9 @@
  */
 
 use crate::callback_state::CallbackState;
+use binder::Strong;
 use google_sdv_lifecycle_test::aidl::google::sdv::lifecycle::test::IServiceCallbackVerifier::IServiceCallbackVerifier;
+use google_sdv_lifecycle_test::aidl::google::sdv::lifecycle::test::ISigtermReceivedCallback::ISigtermReceivedCallback;
 use std::sync::{Arc, Mutex};
 
 /// Binder interface that is called from the integration test suite
@@ -44,5 +46,13 @@ impl IServiceCallbackVerifier for ServiceCallbackVerifier {
 
     fn onStopCalled(&self) -> binder::Result<bool> {
         Ok(self.callback_state.lock().unwrap().on_stop_called)
+    }
+
+    fn registerSigtermReceivedCallback(
+        &self,
+        callback: &Strong<dyn ISigtermReceivedCallback>,
+    ) -> binder::Result<()> {
+        self.callback_state.lock().unwrap().sigterm_received_callback = Some(callback.clone());
+        Ok(())
     }
 }
