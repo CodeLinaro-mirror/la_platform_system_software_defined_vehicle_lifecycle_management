@@ -27,6 +27,8 @@ mod service_binder;
 // Module that registers service bundles to receive lifecycle updates from lifecycle manager agent.
 mod service_manager_binder;
 
+// Module that executes requests on the main thread.
+mod lifecycle_executor;
 // Mock library loader used in unit tests.
 mod mock_library_loader;
 
@@ -42,10 +44,11 @@ use std::ffi::CString;
 use std::str::FromStr;
 use std::thread;
 
+use crate::lifecycle_executor::LifecycleExecutor;
 use crate::service_binder::ServiceBinder;
 use crate::service_manager_binder::ServiceManagerBinder;
 use dyn_lib_loader::apex_library_loader::ApexLibraryLoader;
-use log::{debug, error, trace};
+use log::{debug, error, trace, warn};
 
 /// Loads service bundle shared library from the apex.
 /// Implements service bundle binder interface that creates, starts, stops and destroys
@@ -57,8 +60,10 @@ fn main() -> anyhow::Result<()> {
     })
 }
 
-/// Safety: The service bundle shared library to be loaded needs to expose service bundle C API which provides
-/// functions to create/start/stop/destroy service bundles.
+/// SAFETY: The service bundle shared library to be loaded must expose the service bundle C API
+/// (ASDV_ServiceBundle_*) with the expected signatures. This is guaranteed because the
+/// service_bundle_path is provided by the LifecycleManager, which only loads OEM-signed
+/// libraries that cannot be modified by users.
 fn main_impl() -> anyhow::Result<()> {
     let args: Vec<String> = env::args().collect();
     ensure!(args.len() >= 3, "Missing service bundle path and fqin");
@@ -71,6 +76,17 @@ fn main_impl() -> anyhow::Result<()> {
         fqin_str.split_once(':').map_or("service_bundle_runner", |(_prefix, suffix)| suffix)
     };
     sdv_log::init_logger_permissive(log_tag)?;
+
+    // Wait for the parent to signal before continuing.
+    // This ensures scheduling parameters are applied.
+    debug!("Waiting for parent process to signal continue...");
+    let mut buffer = [0u8; 1];
+    use std::io::Read;
+    if let Err(e) = std::io::stdin().read_exact(&mut buffer) {
+        warn!("Failed to read signal from parent: {e}. Proceeding anyway.");
+    } else {
+        debug!("Received signal to continue.");
+    }
 
     trace!("Service bundle '{fqin_str}' to be loaded and executed from {service_bundle_path}.");
     let fqin = ServiceFqin::from_str(&fqin_str)
@@ -111,12 +127,20 @@ fn main_impl() -> anyhow::Result<()> {
         .expect("Service binder task failed")
         .expect("Failed to get service manager binder");
 
+    // SAFETY: The library is loaded from service_bundle_path, which is provided by the
+    // LifecycleManager. This path is trusted to point to a valid service bundle library with
+    // the expected C API (ASDV_ServiceBundle_*), as these libraries are signed by OEMs
+    // and cannot be modified. It is OEM's responsibility to validate that service bundles
+    // comply with API requirements.
+    let (mut executor, executor_handle) =
+        unsafe { LifecycleExecutor::create_executor_and_handle(lib)? };
+
     debug!("Creating and registering IService binder.");
-    // Safety: See the safety section of the main function
-    let service_binder = unsafe { ServiceBinder::new(lib, Some(context_handle), service_name) };
+    let service_binder = ServiceBinder::new(Some(context_handle), service_name, executor_handle);
     let _binder = ServiceManagerBinder::new(service_binder, service_manager_binder, fqin_aidl);
-    debug!("Joining binder thread pool.");
-    binder::ProcessState::join_thread_pool();
+
+    executor.run();
+
     Ok(())
 }
 
