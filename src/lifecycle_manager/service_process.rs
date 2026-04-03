@@ -107,6 +107,8 @@ pub trait Process: Send + Sync {
     fn try_wait(&mut self) -> SdvResult<Option<ExitStatus>>;
     /// Returns OS assigned process id of the service process.
     fn id(&self) -> u32;
+    /// Signals the process to continue its execution.
+    fn signal_continue(&mut self) -> SdvResult<()>;
 }
 
 /// Struct that represents running service process.
@@ -178,5 +180,27 @@ impl Process for ServiceProcess {
 
     fn id(&self) -> u32 {
         self.process.id()
+    }
+
+    fn signal_continue(&mut self) -> SdvResult<()> {
+        use std::io::Write;
+        if let Some(mut stdin) = self.process.stdin.take() {
+            debug!("Signaling child process {} to continue", self.process.id());
+            stdin.write_all(&[1]).map_err(|e| {
+                SdvStatus::with_cause_and_message(
+                    SdvStatusCode::Internal,
+                    e,
+                    "Failed to write to child stdin",
+                )
+            })?;
+            stdin.flush().map_err(|e| {
+                SdvStatus::with_cause_and_message(
+                    SdvStatusCode::Internal,
+                    e,
+                    "Failed to flush child stdin",
+                )
+            })?;
+        }
+        Ok(())
     }
 }
