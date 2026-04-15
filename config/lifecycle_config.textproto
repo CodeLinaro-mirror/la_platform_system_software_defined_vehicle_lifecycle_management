@@ -1,0 +1,18 @@
+# proto-file:
+# system/software_defined_vehicle/lifecycle_management/proto/sdv_service_bundles_scheduling.proto
+# proto-message: SchedulingPresets
+
+scheduling_presets {
+  name: "NORMAL"
+  thread_scheduling_configuration { nice_value: 0 }
+}
+
+scheduling_presets {
+  name: "ELEVATED"
+  thread_scheduling_configuration { nice_value: -10 }
+}
+
+scheduling_presets {
+  name: "IDLE"
+  thread_scheduling_configuration { nice_value: 19 }
+}

@@ -17,6 +17,7 @@ pub mod agent;
 pub mod binder;
 pub mod data_dir_utils;
 pub mod error;
+pub mod lifecycle_config_reader;
 pub mod selinux_policy_reader;
 pub mod service_bundle_crash_handler;
 pub mod service_bundle_state;

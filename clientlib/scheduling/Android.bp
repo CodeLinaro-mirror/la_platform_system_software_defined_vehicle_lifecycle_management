@@ -34,6 +34,8 @@ rust_library {
         "libanyhow",
         // Logging library.
         "liblog_rust",
+        // C library.
+        "liblibc",
     ],
     apex_available: [
         "//apex_available:platform",
@@ -62,6 +64,7 @@ rust_test {
         "libprotobuf",
         "libanyhow",
         "liblog_rust",
+        "liblibc",
     ],
     test_options: {
         unit_test: true,
