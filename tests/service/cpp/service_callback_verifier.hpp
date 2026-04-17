@@ -15,8 +15,11 @@
 #pragma once
 
 #include <aidl/google/sdv/lifecycle/test/BnServiceCallbackVerifier.h>
+#include <aidl/google/sdv/lifecycle/test/ISigtermReceivedCallback.h>
 #include <android/binder_manager.h>
 #include <android/binder_process.h>
+
+#include <memory>
 
 /**
  * Callback verifier implements binder interface that allows lifecycle integration tests
@@ -24,11 +27,15 @@
  */
 class CallbackVerifier : public aidl::google::sdv::lifecycle::test::BnServiceCallbackVerifier {
 public:
-    ndk::ScopedAStatus onCreateCalled(bool* out);
+    ndk::ScopedAStatus onCreateCalled(bool* out) override;
 
-    ndk::ScopedAStatus onStartCalled(bool* out);
+    ndk::ScopedAStatus onStartCalled(bool* out) override;
 
-    ndk::ScopedAStatus onStopCalled(bool* out);
+    ndk::ScopedAStatus onStopCalled(bool* out) override;
+
+    ndk::ScopedAStatus registerSigtermReceivedCallback(
+            const std::shared_ptr<aidl::google::sdv::lifecycle::test::ISigtermReceivedCallback>&
+                    in_callback) override;
 
     void setOnCreateCalled(bool value);
 
@@ -36,8 +43,12 @@ public:
 
     void setOnStopCalled(bool value);
 
+    std::shared_ptr<aidl::google::sdv::lifecycle::test::ISigtermReceivedCallback>
+    getSigtermCallback();
+
 private:
     bool on_create_called = false;
     bool on_start_called = false;
     bool on_stop_called = false;
+    std::shared_ptr<aidl::google::sdv::lifecycle::test::ISigtermReceivedCallback> sigterm_callback;
 };
