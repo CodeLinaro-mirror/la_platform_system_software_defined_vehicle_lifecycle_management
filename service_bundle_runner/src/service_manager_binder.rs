@@ -17,7 +17,6 @@
 
 use crate::service_binder::ServiceBinder;
 use anyhow::Result;
-use dyn_lib_loader::library_loader::LibraryLoader;
 use google_sdv_identity::aidl::google::sdv::identity::ServiceFqin::ServiceFqin;
 use google_sdv_lifecycle::aidl::google::sdv::lifecycle::internal::IServiceManager::IServiceManager;
 use google_sdv_lifecycle::binder::Strong;
@@ -28,8 +27,8 @@ pub struct ServiceManagerBinder {
 }
 
 impl ServiceManagerBinder {
-    pub fn new<L: LibraryLoader + 'static>(
-        service_binder: ServiceBinder<L>,
+    pub fn new(
+        service_binder: ServiceBinder,
         service_manager_binder: Strong<dyn IServiceManager>,
         service_fqin: ServiceFqin,
     ) -> Result<Self> {
@@ -49,14 +48,16 @@ impl Drop for ServiceManagerBinder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lifecycle_executor::{BundleCreateFn, BundleLifecycleFn, LifecycleExecutor};
     use crate::mock_library_loader::MockLibraryLoader;
     use google_sdv_identity::aidl::google::sdv::identity::ServiceFqin::ServiceFqin as ServiceFqinAidl;
     use google_sdv_lifecycle::aidl::google::sdv::lifecycle::internal::IService::IService;
     use mockall::mock;
     use mockall::predicate::{always, eq};
+    use sdv_comms_ctx::ffi::ASDV_Context;
     use sdv_comms_id::ServiceFqin;
     use std::ffi::CString;
-    use std::{str::FromStr, thread};
+    use std::{ptr, str::FromStr, thread};
 
     // creates MockServiceManager type for testing mocked version of ServiceManager
     mock! {
@@ -74,24 +75,46 @@ mod tests {
 
     impl binder::Interface for MockServiceManager {}
 
+    fn setup_mock_library() -> MockLibraryLoader {
+        unsafe extern "C" fn sample_create(
+            _t: *const ASDV_Context,
+            _name: *const std::os::raw::c_char,
+        ) -> *mut std::os::raw::c_void {
+            ptr::dangling_mut::<std::os::raw::c_void>()
+        }
+
+        unsafe extern "C" fn sample_lifecycle(
+            _t: *mut std::os::raw::c_void,
+            _name: *const std::os::raw::c_char,
+        ) {
+        }
+
+        let mut mock = MockLibraryLoader::new();
+        mock.define::<BundleCreateFn>(c"ASDV_ServiceBundle_create", sample_create);
+        mock.define::<BundleLifecycleFn>(c"ASDV_ServiceBundle_start", sample_lifecycle);
+        mock.define::<BundleLifecycleFn>(c"ASDV_ServiceBundle_stop", sample_lifecycle);
+        mock.define::<BundleLifecycleFn>(c"ASDV_ServiceBundle_destroy", sample_lifecycle);
+        mock
+    }
+
     #[test]
     fn test_service_manager_binder_registers_service_binder_when_created() {
         // GIVEN
 
-        let fqin = ServiceFqin::from_str("local-vm:com.android.sdv.samples.lifecycle.apex.LifecycleRustSampleServiceBundle/instance-1").unwrap();
+        let fqin = ServiceFqin::from_str("vm:com.package.TestService/instance").unwrap();
         let fqin_clone = fqin.clone();
         let context_handle = thread::spawn(move || {
             sdv_comms_ctx::initialise(fqin_clone).map_err(anyhow::Error::from)
         });
 
-        // SAFETY: provided MockLibraryLoader is never used by the `service_binder` functions called from this test.
-        let service_binder = unsafe {
-            ServiceBinder::new(
-                MockLibraryLoader::new(),
-                Some(context_handle),
-                CString::new(fqin.service_name().name()).unwrap(),
-            )
-        };
+        // Safety: provided mock library exposes ASDV_ServiceBundle_* C API functions
+        let (_executor, handle) =
+            unsafe { LifecycleExecutor::create_executor_and_handle(setup_mock_library()) }.unwrap();
+        let service_binder = ServiceBinder::new(
+            Some(context_handle),
+            CString::new(fqin.service_name().name()).unwrap(),
+            handle,
+        );
         let mut service_manager_binder_mock = MockServiceManager::new();
 
         let fqin_aidl = ServiceFqinAidl::from(fqin.clone());
@@ -119,20 +142,20 @@ mod tests {
     #[test]
     fn test_service_manager_binder_cant_be_created_if_constructor_failed() {
         // GIVEN
-        let fqin = ServiceFqin::from_str("local-vm:com.android.sdv.samples.lifecycle.apex.LifecycleRustSampleServiceBundle/instance-2").unwrap();
+        let fqin = ServiceFqin::from_str("vm:com.package.TestService/instance").unwrap();
         let fqin_clone = fqin.clone();
         let context_handle = thread::spawn(move || {
             sdv_comms_ctx::initialise(fqin_clone).map_err(anyhow::Error::from)
         });
 
-        // SAFETY: provided MockLibraryLoader is never used by the `service_binder` functions called from this test.
-        let service_binder = unsafe {
-            ServiceBinder::new(
-                MockLibraryLoader::new(),
-                Some(context_handle),
-                CString::new(fqin.service_name().name()).unwrap(),
-            )
-        };
+        // Safety: provided mock library exposes ASDV_ServiceBundle_* C API functions
+        let (_executor, handle) =
+            unsafe { LifecycleExecutor::create_executor_and_handle(setup_mock_library()) }.unwrap();
+        let service_binder = ServiceBinder::new(
+            Some(context_handle),
+            CString::new(fqin.service_name().name()).unwrap(),
+            handle,
+        );
 
         let err_msg = std::ffi::CString::new("Ups!").unwrap();
         let mut service_manager_binder_mock = MockServiceManager::new();

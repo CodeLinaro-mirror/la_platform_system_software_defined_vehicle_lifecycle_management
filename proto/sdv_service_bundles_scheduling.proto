@@ -27,6 +27,22 @@ message DeadlineSchedulingConfiguration {
   // Optional.
   // Thread name to the configuration mapping.
   map<string, ThreadSchedulingConfiguration> thread_scheduling_configuration = 1;
+
+  // Optional.
+  // The name of the scheduling preset to be applied to the process.
+  optional string scheduling_preset_name = 2;
+}
+
+// Scheduling preset definition message.
+// Defined system-wide and can be referenced by service bundle configuration by name.
+message SchedulingPreset {
+  string name = 1;
+  // Configuration that will be applied for the main thread.
+  optional ThreadSchedulingConfiguration thread_scheduling_configuration = 2;
+}
+
+message SchedulingPresets {
+  repeated SchedulingPreset scheduling_presets = 1;
 }
 
 // One SDV service bundle scheduling configuration.
