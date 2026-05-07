@@ -34,7 +34,7 @@ std::string GetLogTag(ASDV_Context* context) {
 
     /* Initializes logging with custom tag configured in metadata. */
     auto service_metadata = android::sdv::GetServiceBundleMetadata(fqin.value());
-    if (service_metadata.ok() && service_metadata.value().has_log_tag()) {
+    if (service_metadata.has_value() && service_metadata.value().has_log_tag()) {
         return service_metadata.value().log_tag();
     }
 
