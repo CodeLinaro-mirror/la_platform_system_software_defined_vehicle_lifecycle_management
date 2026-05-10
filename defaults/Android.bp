@@ -44,11 +44,17 @@ rust_defaults {
         // Service Bundles registry provides the set of Bundles metadata,
         // including path to a service bundle binary.
         "google.sdv.service_bundles_registry-V3-rust",
+        // Scheduling configuration protobuf representation.
+        "libsdv_service_bundles_scheduling_proto",
+        // SDV library providing the scheduling configuration.
+        "libsdv_service_bundles_scheduling",
         // Lifecycle manager uses ServiceFqin as part of internal API.
         "google.sdv.identity-V2-rust",
         // --- 3rd parties --
         // Binder library.
         "libbinder_rs",
+        // Protobuf library.
+        "libprotobuf",
         // Rust lightweight logging *facade*.
         "liblog_rust",
         // Binder generated rust APIs for selinux.
