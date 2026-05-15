@@ -15,7 +15,9 @@
 use crate::lifecycle_manager::binder::service_bundle_crash_notification_service::ServiceBundleCrashNotificationService;
 use crate::lifecycle_manager::binder::service_manager_controller::ServiceManagerController;
 use crate::lifecycle_manager::binder::service_process::ServiceProcess;
-use crate::lifecycle_manager::lifecycle_config_reader::LifecycleConfigFileParser;
+use crate::lifecycle_manager::lifecycle_config_reader::{
+    LifecycleConfigFileParser, read_lifecycle_config_path,
+};
 use crate::lifecycle_manager::selinux_policy_reader::ServiceBundleSELinuxContextFileParser;
 use crate::lifecycle_manager::service_bundle_crash_handler::IServiceBundleCrashHandler;
 use crate::lifecycle_manager::service_bundle_state::ServiceBundleState;
@@ -73,7 +75,6 @@ use mockall::automock;
 use crate::lifecycle_manager::user_id_generator::{ComputedUserIdGenerator, UserIdGenerator};
 
 const SELINUX_CONTEXT_FILE_PATH: &str = "/product/etc/service_bundle_contexts";
-const LIFECYCLE_CONFIG_FILE_PATH: &str = "/product/etc/lifecycle_config.textproto";
 const DATA_DIR_ROOT_PATH: &str = "/data/service_bundle_data";
 
 const SERVICE_BUNDLE_DEFAULT_DOMAIN: &CStr = c"u:r:untrusted_service_bundle:s0";
@@ -1106,8 +1107,8 @@ impl Agent {
             )
         })?;
 
-        let lifecycle_config_parser =
-            LifecycleConfigFileParser::new(PathBuf::from(LIFECYCLE_CONFIG_FILE_PATH));
+        let config_path = read_lifecycle_config_path()?;
+        let lifecycle_config_parser = LifecycleConfigFileParser::new(config_path);
         let lifecycle_config = lifecycle_config_parser.parse()?;
 
         let data_dir_root_path = PathBuf::from(DATA_DIR_ROOT_PATH);
