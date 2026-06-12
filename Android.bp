@@ -28,7 +28,7 @@ rust_binary {
 prebuilt_etc {
     name: "lifecycle_config.textproto",
     src: "config/lifecycle_config.textproto",
-    product_specific: true,
+    system_ext_specific: true,
 }
 
 rust_test {

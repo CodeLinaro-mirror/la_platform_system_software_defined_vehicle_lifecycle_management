@@ -15,7 +15,9 @@
 use crate::lifecycle_manager::binder::service_bundle_crash_notification_service::ServiceBundleCrashNotificationService;
 use crate::lifecycle_manager::binder::service_manager_controller::ServiceManagerController;
 use crate::lifecycle_manager::binder::service_process::ServiceProcess;
-use crate::lifecycle_manager::lifecycle_config_reader::LifecycleConfigFileParser;
+use crate::lifecycle_manager::lifecycle_config_reader::{
+    LifecycleConfigFileParser, read_lifecycle_config_path,
+};
 use crate::lifecycle_manager::selinux_policy_reader::ServiceBundleSELinuxContextFileParser;
 use crate::lifecycle_manager::service_bundle_crash_handler::IServiceBundleCrashHandler;
 use crate::lifecycle_manager::service_bundle_state::ServiceBundleState;
@@ -36,8 +38,8 @@ use google_sdv_service_bundles_registry::aidl::google::sdv::service_bundles_regi
     ServiceBundleMetadata::ServiceBundleMetadata as ServiceBundleMetadataAidl,
 };
 
-use dashmap::mapref::entry::Entry::{self, Occupied};
 use dashmap::DashMap;
+use dashmap::mapref::entry::Entry::{self, Occupied};
 
 use binder::Strong;
 use log::{debug, info, warn};
@@ -50,7 +52,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tracing::{instrument, Level};
+use tracing::{Level, instrument};
 
 use selinux_bindgen::setexeccon;
 
@@ -60,10 +62,10 @@ use crate::lifecycle_manager::data_dir_utils::get_service_bundle_data_dir_path;
 
 use std::fs::{create_dir_all, metadata, remove_dir_all, set_permissions};
 use std::io;
-use std::os::unix::fs::{chown, PermissionsExt};
-use std::sync::mpsc::sync_channel;
-use std::sync::mpsc::SyncSender;
+use std::os::unix::fs::{PermissionsExt, chown};
 use std::sync::Mutex;
+use std::sync::mpsc::SyncSender;
+use std::sync::mpsc::sync_channel;
 use std::time::Duration;
 
 use nix::unistd::sync;
@@ -73,7 +75,6 @@ use mockall::automock;
 use crate::lifecycle_manager::user_id_generator::{ComputedUserIdGenerator, UserIdGenerator};
 
 const SELINUX_CONTEXT_FILE_PATH: &str = "/product/etc/service_bundle_contexts";
-const LIFECYCLE_CONFIG_FILE_PATH: &str = "/product/etc/lifecycle_config.textproto";
 const DATA_DIR_ROOT_PATH: &str = "/data/service_bundle_data";
 
 const SERVICE_BUNDLE_DEFAULT_DOMAIN: &CStr = c"u:r:untrusted_service_bundle:s0";
@@ -490,7 +491,9 @@ impl LmAgent for Agent {
             debug!("Service bundle {service_bundle_name} doesn't exist in the service bundle map");
             return Err(SdvStatus::with_message(
                 SdvStatusCode::NotFound,
-                format!("Failed to get entry for the service bundle {fqin:?}. Service bundle didn't register to get lifecycle notifications. Probably, it wasn't launched.")
+                format!(
+                    "Failed to get entry for the service bundle {fqin:?}. Service bundle didn't register to get lifecycle notifications. Probably, it wasn't launched."
+                ),
             ));
         };
 
@@ -498,7 +501,9 @@ impl LmAgent for Agent {
             debug!("Service bundle {service_bundle_name} state doesn't exist");
             return Err(SdvStatus::with_message(
                 SdvStatusCode::NotFound,
-                format!("Failed to get state for the service bundle {fqin:?}. Service bundle didn't register to get lifecycle notifications. Probably, it crashed after launching.")
+                format!(
+                    "Failed to get state for the service bundle {fqin:?}. Service bundle didn't register to get lifecycle notifications. Probably, it crashed after launching."
+                ),
             ));
         };
 
@@ -507,12 +512,16 @@ impl LmAgent for Agent {
         if service_running.unwrap_or(false) {
             Ok(bundle_state)
         } else {
-            warn!("Service bundle {service_bundle_name} should be running. but it's not. Removing it from all internal structures.");
+            warn!(
+                "Service bundle {service_bundle_name} should be running. but it's not. Removing it from all internal structures."
+            );
             self.service_bundle_process_identifiers.remove(&to_local(fqin));
             service_bundle_entry.remove();
             Err(SdvStatus::with_message(
                 SdvStatusCode::NotFound,
-                format!("Failed to get state for the service bundle {fqin:?}. Service bundle is not found. Probably, it wasn't launched.")
+                format!(
+                    "Failed to get state for the service bundle {fqin:?}. Service bundle is not found. Probably, it wasn't launched."
+                ),
             ))
         }
     }
@@ -529,7 +538,9 @@ impl LmAgent for Agent {
             return Ok(false);
         };
 
-        debug!("Found service bundle metadata for {service_bundle_name}. Checking if process is running");
+        debug!(
+            "Found service bundle metadata for {service_bundle_name}. Checking if process is running"
+        );
         match service_bundle.process.try_wait() {
             Ok(Some(_status)) => {
                 debug!("Service bundle {service_bundle_name} process exited");
@@ -541,7 +552,9 @@ impl LmAgent for Agent {
                     .as_ref()
                     .is_some_and(|binder| binder.binder.as_binder().ping_binder().is_ok())
                 {
-                    debug!("Service bundle {service_bundle_name} process is running and binder is alive");
+                    debug!(
+                        "Service bundle {service_bundle_name} process is running and binder is alive"
+                    );
                     return Ok(true);
                 }
                 warn!("Process for {service_bundle_name} is running, but binder is not alive.");
@@ -616,7 +629,9 @@ impl LmAgent for Agent {
         } else {
             Err(SdvStatus::with_message(
                 SdvStatusCode::Unknown,
-                format!("ProcessIdentifier mismatch. Expected: {expected_process_identifier:?}, Actual: {actual_process_identifier:?}")
+                format!(
+                    "ProcessIdentifier mismatch. Expected: {expected_process_identifier:?}, Actual: {actual_process_identifier:?}"
+                ),
             ))
         }
     }
@@ -814,11 +829,7 @@ impl Agent {
                 false
             };
 
-            if is_privileged {
-                priority_domain
-            } else {
-                default_domain
-            }
+            if is_privileged { priority_domain } else { default_domain }
         }
     }
 
@@ -981,7 +992,9 @@ impl Agent {
 
             for (caller_uid, callback) in &*crash_callbacks {
                 if let Err(e) = callback.onServiceBundleCrash(&fqin_clone) {
-                    debug!("Failed to invoke the crash callback for the client with UID {caller_uid}. Error: {e}");
+                    debug!(
+                        "Failed to invoke the crash callback for the client with UID {caller_uid}. Error: {e}"
+                    );
                 }
             }
         };
@@ -1050,7 +1063,9 @@ impl Agent {
 
         let crash_callback = crash_callbacks.remove(&caller_uid);
         if crash_callback.is_none() {
-            warn!("Attempt to unsubscribe the caller with UID {caller_uid} from crash notifications but caller didn't subscribe before");
+            warn!(
+                "Attempt to unsubscribe the caller with UID {caller_uid} from crash notifications but caller didn't subscribe before"
+            );
         }
 
         Ok(())
@@ -1092,8 +1107,8 @@ impl Agent {
             )
         })?;
 
-        let lifecycle_config_parser =
-            LifecycleConfigFileParser::new(PathBuf::from(LIFECYCLE_CONFIG_FILE_PATH));
+        let config_path = read_lifecycle_config_path()?;
+        let lifecycle_config_parser = LifecycleConfigFileParser::new(config_path);
         let lifecycle_config = lifecycle_config_parser.parse()?;
 
         let data_dir_root_path = PathBuf::from(DATA_DIR_ROOT_PATH);

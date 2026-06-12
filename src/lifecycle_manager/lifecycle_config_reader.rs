@@ -19,7 +19,87 @@ use sdv_service_bundles_scheduling_proto::sdv_service_bundles_scheduling::{
 };
 use sdv_status_rs::{SdvStatus, SdvStatusCode};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+const LIFECYCLE_CONFIG_PATH_PROP: &str = "sdv.lifecycle.config_path";
+const DEFAULT_LIFECYCLE_CONFIG_FILE_PATH: &str = "/system_ext/etc/lifecycle_config.textproto";
+const ALLOWED_PREFIXES: &[&str] = &["/vendor/etc/", "/product/etc/"];
+
+/// Reads the lifecycle config path from the system property.
+/// If the property is set, it validates that the path is absolute and has the correct prefix
+/// in canonical form. Otherwise, it returns the default path.
+pub fn read_lifecycle_config_path() -> Result<PathBuf, SdvStatus> {
+    match rustutils::android::system_properties::read(LIFECYCLE_CONFIG_PATH_PROP) {
+        Ok(Some(path_str)) if !path_str.is_empty() => {
+            log::info!("Lifecycle config property '{LIFECYCLE_CONFIG_PATH_PROP}' is '{path_str}'");
+            let path = PathBuf::from(&path_str);
+            verify_path_is_valid(&path)?;
+            Ok(path)
+        }
+        Ok(_) => {
+            log::warn!("'{LIFECYCLE_CONFIG_PATH_PROP}' property is empty. Using default path.");
+            Ok(PathBuf::from(DEFAULT_LIFECYCLE_CONFIG_FILE_PATH))
+        }
+        Err(e) => Err(SdvStatus::with_cause_and_message(
+            SdvStatusCode::FailedPrecondition,
+            e,
+            format!("Error reading lifecycle config property '{LIFECYCLE_CONFIG_PATH_PROP}'"),
+        )),
+    }
+}
+
+fn verify_path_is_valid(path: &Path) -> Result<(), SdvStatus> {
+    let mut last_err = None;
+    for prefix in ALLOWED_PREFIXES {
+        match verify_path_has_prefix(path, Path::new(prefix)) {
+            Ok(()) => return Ok(()),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        SdvStatus::with_message(
+            SdvStatusCode::InvalidArgument,
+            format!("Path {} does not match any allowed prefix", path.display()),
+        )
+    }))
+}
+
+fn verify_path_has_prefix(path: &Path, allowed_prefix: &Path) -> Result<(), SdvStatus> {
+    // Canonicalize the allowed prefix to resolve any symlinks (e.g., /product -> /system/product)
+    // so that we can accurately compare it with the canonicalized input path.
+    let canonical_prefix = std::fs::canonicalize(allowed_prefix).map_err(|e| {
+        SdvStatus::with_cause_and_message(
+            SdvStatusCode::FailedPrecondition,
+            e,
+            format!("Failed to canonicalize allowed prefix {}", allowed_prefix.display()),
+        )
+    })?;
+
+    let canonical_path = std::fs::canonicalize(path).map_err(|e| {
+        SdvStatus::with_cause_and_message(
+            SdvStatusCode::InvalidArgument,
+            e,
+            format!("Failed to canonicalize path {}", path.display()),
+        )
+    })?;
+
+    // Prevent directory traversal (e.g. /product/etc/../../data/config.textproto)
+    // by ensuring the canonicalized path starts with the canonicalized allowed prefix.
+    if canonical_path.starts_with(&canonical_prefix) {
+        Ok(())
+    } else {
+        Err(SdvStatus::with_message(
+            SdvStatusCode::InvalidArgument,
+            format!(
+                "Path {} (canonical: {}) does not start with allowed prefix {} (canonical: {})",
+                path.display(),
+                canonical_path.display(),
+                allowed_prefix.display(),
+                canonical_prefix.display()
+            ),
+        ))
+    }
+}
 
 /// Represents the parsed lifecycle configuration.
 #[derive(Debug)]
@@ -141,5 +221,31 @@ mod tests {
 
         assert!(result.is_err());
         assert_eq!(result.unwrap_err().status_code(), SdvStatusCode::Internal);
+    }
+
+    #[test]
+    fn test_verify_path_has_prefix() {
+        let dir = tempdir().unwrap();
+        let allowed_dir = dir.path().join("allowed");
+        std::fs::create_dir(&allowed_dir).unwrap();
+
+        let allowed_path = allowed_dir.join("config.textproto");
+        File::create(&allowed_path).unwrap();
+
+        // Valid path
+        assert!(verify_path_has_prefix(&allowed_path, &allowed_dir).is_ok());
+
+        // Path outside allowed dir
+        let outside_path = dir.path().join("outside.textproto");
+        File::create(&outside_path).unwrap();
+        assert!(verify_path_has_prefix(&outside_path, &allowed_dir).is_err());
+
+        // Path with .. trying to escape
+        let escape_path = allowed_dir.join("../outside.textproto");
+        assert!(verify_path_has_prefix(&escape_path, &allowed_dir).is_err());
+
+        // Non-existent path
+        let non_existent = allowed_dir.join("non_existent.textproto");
+        assert!(verify_path_has_prefix(&non_existent, &allowed_dir).is_err());
     }
 }
