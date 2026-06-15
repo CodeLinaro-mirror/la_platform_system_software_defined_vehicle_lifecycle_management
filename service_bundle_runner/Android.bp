@@ -66,7 +66,6 @@ rust_binary {
         // Library for SDV statuses and error codes.
         "libsdv_status_rs",
     ],
-    system_ext_specific: true,
 }
 
 rust_test {
