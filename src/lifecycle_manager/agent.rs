@@ -43,7 +43,6 @@ use dashmap::mapref::entry::Entry::{self, Occupied};
 
 use binder::Strong;
 use log::{debug, info, warn};
-use nix::libc;
 use sdv_service_bundles_scheduling::get_scheduling_configuration_from_package;
 use sdv_service_bundles_scheduling_proto::sdv_service_bundles_scheduling::{
     DeadlineSchedulingConfiguration, SchedulingPreset,
@@ -928,17 +927,11 @@ impl Agent {
         pid: u32,
     ) -> SdvResult<()> {
         if let Some(preset_name) = config.scheduling_preset_name.as_ref() {
-            if let Some(nice_value) = self.resolve_scheduling_preset(preset_name) {
-                debug!(
-                    "Applying nice value {nice_value} (from preset {preset_name}) to process {pid}"
-                );
-                // SAFETY: The provided 'pid' is obtained from the successfully launched child process.
-                unsafe {
-                    if libc::setpriority(libc::PRIO_PROCESS, pid, nice_value) != 0 {
-                        let e = std::io::Error::last_os_error();
-                        warn!("Failed to set nice value {nice_value} for process {pid}: {e}");
-                    }
+            if let Some(preset) = self.scheduling_presets.get(preset_name) {
+                if let Some(nice_value) = self.resolve_scheduling_preset(preset_name) {
+                    super::scheduling::apply_process_nice_value(pid, nice_value, preset_name);
                 }
+                super::scheduling::apply_preset_rlimits(pid, preset, preset_name);
             } else {
                 warn!("Unknown scheduling preset: {preset_name}");
             }

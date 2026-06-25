@@ -42,7 +42,36 @@ message SchedulingPreset {
 
   // Whether the preset is privileged. If true, the service bundle using this preset
   // will be granted the "priority_service_bundle" SELinux domain.
+  // Note: When is_privileged is true, the process is granted CAP_SYS_NICE, which
+  // bypasses and ignores RLIMIT_RTPRIO (rlimit_rtprio) and RLIMIT_NICE (rlimit_nice).
+  // Other resource limits such as RLIMIT_RTTIME and RLIMIT_NPROC are still enforced.
   optional bool is_privileged = 3;
+
+  // Optional.
+  // Max Real-Time priority allowed (RLIMIT_RTPRIO).
+  // Valid values range from 0 (no real-time priority allowed) to 99 (highest real-time priority).
+  // Note: Ignored if is_privileged is true (CAP_SYS_NICE bypasses RLIMIT_RTPRIO).
+  optional uint32 rlimit_rtprio = 4;
+
+  // Optional.
+  // Max continuous Real-Time CPU microseconds allowed before SIGXCPU (RLIMIT_RTTIME).
+  optional uint64 rlimit_rttime = 5;
+
+  // Optional.
+  // Sets the ceiling for the standard nice value (priority) a process can request (RLIMIT_NICE).
+  // Valid values range from 1 (ceiling +19, lowest priority) to 40 (ceiling -20, highest priority).
+  // Under Linux UAPI (https://man7.org/linux/man-pages/man2/getrlimit.2.html), resource limits
+  // are unsigned integers and cannot be negative. The kernel maps RLIMIT_NICE to the minimum
+  // allowed nice value using the formula:
+  //   minimum_nice = 20 - rlimit_nice
+  // For example:
+  //   rlimit_nice = 20 -> minimum allowed nice 0   (20 - 20)
+  // Note: Ignored if is_privileged is true (CAP_SYS_NICE bypasses RLIMIT_NICE).
+  optional uint32 rlimit_nice = 6;
+
+  // Optional.
+  // Limits the number of concurrent threads/processes a user can spawn (RLIMIT_NPROC).
+  optional uint32 rlimit_nproc = 7;
 }
 
 message SchedulingPresets {

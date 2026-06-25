@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 const LIFECYCLE_CONFIG_PATH_PROP: &str = "ro.boot.sdv.lifecycle.config_path";
 const DEFAULT_LIFECYCLE_CONFIG_FILE_PATH: &str = "/system_ext/etc/lifecycle_config.textproto";
-const ALLOWED_PREFIXES: &[&str] = &["/vendor/etc/", "/product/etc/"];
+const ALLOWED_PREFIXES: &[&str] = &["/system/etc/", "/vendor/etc/", "/product/etc/"];
 
 /// Reads the lifecycle config path from the system property.
 /// If the property is set, it validates that the path is absolute and has the correct prefix
@@ -200,6 +200,39 @@ mod tests {
                 .nice_value,
             Some(-10)
         );
+    }
+
+    #[test]
+    fn test_parse_config_with_rlimits() {
+        let dir = tempdir().unwrap();
+        let config_path = dir.path().join("lifecycle_config_rlimits.textproto");
+        let mut file = File::create(&config_path).unwrap();
+        writeln!(
+            file,
+            r#"
+            scheduling_presets {{
+                name: "CUSTOM"
+                thread_scheduling_configuration {{ nice_value: -20 }}
+                is_privileged: true
+                rlimit_rtprio: 10
+                rlimit_rttime: 50000
+                rlimit_nice: 40
+                rlimit_nproc: 500
+            }}
+        "#
+        )
+        .unwrap();
+
+        let parser = LifecycleConfigFileParser::new(config_path);
+        let config = parser.parse().unwrap();
+
+        assert_eq!(config.scheduling_presets.len(), 1);
+        let preset = config.scheduling_presets.get("CUSTOM").unwrap();
+        assert_eq!(preset.is_privileged, Some(true));
+        assert_eq!(preset.rlimit_rtprio, Some(10));
+        assert_eq!(preset.rlimit_rttime, Some(50000));
+        assert_eq!(preset.rlimit_nice, Some(40));
+        assert_eq!(preset.rlimit_nproc, Some(500));
     }
 
     #[test]

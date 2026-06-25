@@ -16,7 +16,7 @@
 //! The library allows to read own scheduling metadata from apex and be propagated
 //! to the service bundle library.
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use protobuf::text_format::parse_from_str;
 use std::path::PathBuf;
 
