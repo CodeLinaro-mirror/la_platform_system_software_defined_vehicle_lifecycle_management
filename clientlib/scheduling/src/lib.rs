@@ -150,4 +150,49 @@ mod tests {
         let config = config.unwrap();
         assert_eq!(config.scheduling_preset_name, Some("ELEVATED".to_string()));
     }
+
+    #[test]
+    fn test_parse_scheduling_configuration_with_flags() {
+        let textproto = r#"
+            scheduling_preset_name: "CUSTOM"
+            thread_scheduling_configuration {
+              key: "execution-thread"
+              value {
+                policy: 1
+                priority: 10
+                flags: 1  # SCHED_FLAG_RESET_ON_FORK (0x01)
+              }
+            }
+        "#;
+        let config: DeadlineSchedulingConfiguration = parse_from_str(textproto).unwrap();
+        assert_eq!(config.scheduling_preset_name, Some("CUSTOM".to_string()));
+        let thread_config = config.thread_scheduling_configuration.get("execution-thread").unwrap();
+        assert_eq!(thread_config.policy, Some(1));
+        assert_eq!(thread_config.priority, Some(10));
+        assert_eq!(thread_config.flags, Some(1));
+    }
+
+    #[test]
+    fn test_get_scheduling_configuration_with_flags() {
+        let fqin = ServiceFqin::from_str(
+            "vm:com.google.sdv.sample.qos_scheduling\
+            .PerformanceTesterRealtime/instance",
+        )
+        .unwrap();
+
+        let config = get_scheduling_configuration(&fqin);
+        assert!(config.is_ok());
+
+        let config = config.unwrap();
+        assert_eq!(config.scheduling_preset_name, Some("CUSTOM".to_string()));
+
+        let thread_sched_config = config.thread_scheduling_configuration;
+        let thread_config = thread_sched_config.get("execution-thread");
+        assert!(thread_config.is_some());
+
+        let thread_config = thread_config.unwrap();
+        assert_eq!(thread_config.policy, Some(1));
+        assert_eq!(thread_config.priority, Some(50));
+        assert_eq!(thread_config.flags, Some(1));
+    }
 }

@@ -118,7 +118,10 @@ message ThreadSchedulingConfiguration {
   optional uint64 period = 6;
 
   // Optional.
-  // ORed flags `SCHED_FLAG_*` defined in <sched.h>
+  // Bitwise ORed scheduling flags `SCHED_FLAG_*` defined in <linux/sched.h>.
+  // For example, set to 1 (0x01 = SCHED_FLAG_RESET_ON_FORK) so that child processes created by
+  // fork() do not inherit real-time scheduling policies (SCHED_FIFO, SCHED_RR) and are reset
+  // to SCHED_OTHER.
   // Ref:
   // https://cs.android.com/android/kernel/superproject/+/common-android-mainline:common/include/uapi/linux/sched.h;l=129
   optional uint64 flags = 7;
