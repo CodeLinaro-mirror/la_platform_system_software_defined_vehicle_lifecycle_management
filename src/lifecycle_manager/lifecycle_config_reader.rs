@@ -21,7 +21,7 @@ use sdv_status_rs::{SdvStatus, SdvStatusCode};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-const LIFECYCLE_CONFIG_PATH_PROP: &str = "sdv.lifecycle.config_path";
+const LIFECYCLE_CONFIG_PATH_PROP: &str = "ro.boot.sdv.lifecycle.config_path";
 const DEFAULT_LIFECYCLE_CONFIG_FILE_PATH: &str = "/system_ext/etc/lifecycle_config.textproto";
 const ALLOWED_PREFIXES: &[&str] = &["/vendor/etc/", "/product/etc/"];
 
