@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 const LIFECYCLE_CONFIG_PATH_PROP: &str = "ro.boot.sdv.lifecycle.config_path";
-const DEFAULT_LIFECYCLE_CONFIG_FILE_PATH: &str = "/system_ext/etc/lifecycle_config.textproto";
+const DEFAULT_LIFECYCLE_CONFIG_FILE_PATH: &str = "/system/etc/lifecycle_config.textproto";
 const ALLOWED_PREFIXES: &[&str] = &["/system/etc/", "/vendor/etc/", "/product/etc/"];
 
 /// Reads the lifecycle config path from the system property.
@@ -280,5 +280,55 @@ mod tests {
         // Non-existent path
         let non_existent = allowed_dir.join("non_existent.textproto");
         assert!(verify_path_has_prefix(&non_existent, &allowed_dir).is_err());
+    }
+
+    #[test]
+    fn test_default_lifecycle_config_valid() {
+        let config_path =
+            read_lifecycle_config_path().expect("Failed to read lifecycle config path");
+        let parser = LifecycleConfigFileParser::new(config_path);
+        let config = parser.parse().expect("Failed to parse default lifecycle config file");
+
+        let normal_preset = config
+            .scheduling_presets
+            .get("NORMAL")
+            .expect("Missing NORMAL preset in default lifecycle_config.textproto");
+        assert_eq!(
+            normal_preset.thread_scheduling_configuration.as_ref().and_then(|c| c.nice_value),
+            Some(0)
+        );
+        assert_eq!(normal_preset.rlimit_nice, Some(20));
+
+        let elevated_preset = config
+            .scheduling_presets
+            .get("ELEVATED")
+            .expect("Missing ELEVATED preset in default lifecycle_config.textproto");
+        assert_eq!(
+            elevated_preset.thread_scheduling_configuration.as_ref().and_then(|c| c.nice_value),
+            Some(-10)
+        );
+        assert_eq!(elevated_preset.rlimit_nice, Some(30));
+
+        let idle_preset = config
+            .scheduling_presets
+            .get("IDLE")
+            .expect("Missing IDLE preset in default lifecycle_config.textproto");
+        assert_eq!(
+            idle_preset.thread_scheduling_configuration.as_ref().and_then(|c| c.nice_value),
+            Some(19)
+        );
+        assert_eq!(idle_preset.rlimit_nice, Some(1));
+
+        let custom_preset = config
+            .scheduling_presets
+            .get("CUSTOM")
+            .expect("Missing CUSTOM preset in default lifecycle_config.textproto");
+        assert_eq!(
+            custom_preset.thread_scheduling_configuration.as_ref().and_then(|c| c.nice_value),
+            Some(-20)
+        );
+        assert_eq!(custom_preset.is_privileged, Some(true));
+        assert_eq!(custom_preset.rlimit_rttime, Some(1000000));
+        assert_eq!(custom_preset.rlimit_nproc, Some(500));
     }
 }
