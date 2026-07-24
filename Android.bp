@@ -21,6 +21,9 @@ rust_binary {
     name: "sdv_lifecycle_agent",
     defaults: ["lifecycle@rust_defaults"],
     srcs: ["src/main.rs"],
+    rustlibs: [
+        "libsdv_middleware_flags",
+    ],
     vintf_fragment_modules: ["google.sdv.lifecycle-service.xml"],
     required: ["lifecycle_config.textproto"],
 }
@@ -41,6 +44,7 @@ rust_test {
     srcs: ["src/main.rs"],
     rustlibs: [
         "libtempfile",
+        "libsdv_middleware_flags_test",
     ],
     data: [
         "tests/config/*",

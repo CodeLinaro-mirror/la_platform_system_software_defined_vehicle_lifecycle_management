@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 mod agent_adapter;
+pub mod identity_registry;
 pub mod service_bundle_crash_notification_service;
 pub mod service_manager_controller;
 pub mod service_process;
