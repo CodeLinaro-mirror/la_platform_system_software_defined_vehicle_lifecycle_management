@@ -71,6 +71,7 @@ rust_defaults {
         "libnix",
         // Android rust utilities.
         "librustutils",
+        "libsdv_lifecycle_flags",
     ],
     // Temporary allow landing binder update
     flags: [

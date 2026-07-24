@@ -5,20 +5,31 @@
 scheduling_presets {
   name: "NORMAL"
   thread_scheduling_configuration { nice_value: 0 }
+  rlimit_nice: 20  # Allows nice values down to 0 (20 - rlim_nice)
 }
 
 scheduling_presets {
   name: "ELEVATED"
   thread_scheduling_configuration { nice_value: -10 }
+  rlimit_nice: 30  # Allows nice values down to -10 (20 - rlim_nice)
 }
 
 scheduling_presets {
   name: "IDLE"
   thread_scheduling_configuration { nice_value: 19 }
+  rlimit_nice: 1  # Allows nice values down to 19 (20 - rlim_nice)
 }
 
 scheduling_presets {
   name: "CUSTOM"
   thread_scheduling_configuration { nice_value: -20 }
   is_privileged: true
+  # Note on Rlimits: Because is_privileged is true, this preset grants CAP_SYS_NICE.
+  # The Linux kernel scheduler ignores RLIMIT_NICE and RLIMIT_RTPRIO when a process
+  # holds CAP_SYS_NICE; a privileged process can set any nice value down to -20 or any
+  # real-time priority up to 99 regardless of rlimit ceilings. Therefore, we do not specify
+  # rlimit_nice or rlimit_rtprio here. Only rlimits that apply regardless of CAP_SYS_NICE
+  # (such as rlimit_rttime and rlimit_nproc) are included.
+  rlimit_rttime: 20000000
+  rlimit_nproc: 500
 }

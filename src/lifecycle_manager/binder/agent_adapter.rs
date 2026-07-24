@@ -729,8 +729,8 @@ mod tests {
     }
 
     #[test]
-    fn test_transition_from_started_to_destroy_should_return_error_if_stop_succeed_and_shutdown_failed(
-    ) {
+    fn test_transition_from_started_to_destroy_should_return_error_if_stop_succeed_and_shutdown_failed()
+     {
         // GIVEN
         let mut agent = MockLmAgent::default();
         let fqin = create_test_fqin();
