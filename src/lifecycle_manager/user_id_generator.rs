@@ -16,7 +16,7 @@ use log::warn;
 use sdv_comms_id::ServiceFqin;
 use std::cmp;
 use std::fs;
-use std::ops::Range;
+use std::ops::RangeInclusive;
 use std::os::android::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -28,16 +28,9 @@ use crate::lifecycle_manager::data_dir_utils::get_service_bundle_data_dir_path;
 
 use sdv_status_rs::{SdvResult, SdvStatus, SdvStatusCode};
 
+use sdv_aid::{AID_PRODUCT_RESERVED_END, AID_PRODUCT_RESERVED_START, AID_USER_OFFSET};
+
 const SB_DATA_DIR_ROOT_DEPTH_OFFSET: usize = 2;
-
-// Start value of the Android user ids (AIDs) for product partition.
-const USER_ID_RANGE_START: u32 = 7000;
-
-// End value of the Android user ids (AIDs) for product partition.
-const USER_ID_RANGE_END: u32 = 7500;
-
-// Android user ids (AIDs) offset for each user.
-const USER_ID_OFFSET: u32 = 100_000;
 
 // Max user id multiplier to limit the number of user ids generated.
 const MAX_USER_ID_MULTIPLIER: u32 = 40_000;
@@ -57,7 +50,7 @@ pub trait UserIdGenerator: Send + Sync {
 /// all available data directory owner ids.
 ///
 /// User ids are generated in the following ranges defined by the formula:
-/// [USER_ID_RANGE_START, USER_ID_RANGE_END] + USER_ID_MULTIPLIER * USER_ID_OFFSET
+/// [AID_PRODUCT_RESERVED_START, AID_PRODUCT_RESERVED_END] + USER_ID_MULTIPLIER * AID_USER_OFFSET
 /// where USER_ID_MULTIPLIER >= 1.
 ///
 /// Example of valid ranges: [107_000;107_499], [207_000;207_499], [307_000;307_499], ...
@@ -74,7 +67,7 @@ pub struct ComputedUserIdGenerator {
 #[derive(Debug)]
 struct UserId {
     /// range of available user ids to use
-    user_id_range: Range<u32>,
+    user_id_range: RangeInclusive<u32>,
     /// next user id to use when requested
     next_user_id: u32,
     /// multiplier used to calculate next user id range
@@ -101,7 +94,7 @@ impl UserId {
 
             self.user_id_range =
                 ComputedUserIdGenerator::calculate_user_id_range(self.user_id_multiplier);
-            self.next_user_id = self.user_id_range.start;
+            self.next_user_id = *self.user_id_range.start();
         }
 
         let previous_user_id = self.next_user_id;
@@ -120,7 +113,7 @@ impl ComputedUserIdGenerator {
             .min_depth(SB_DATA_DIR_ROOT_DEPTH_OFFSET)
             .max_depth(SB_DATA_DIR_ROOT_DEPTH_OFFSET);
 
-        let mut next_user_id: u32 = USER_ID_RANGE_START + USER_ID_OFFSET;
+        let mut next_user_id: u32 = AID_PRODUCT_RESERVED_START + AID_USER_OFFSET;
         for service_bundle_data_dir in service_bundle_data_dirs {
             let metadata = service_bundle_data_dir.and_then(|d| d.metadata()).map_err(|e| {
                 SdvStatus::with_cause_and_message(
@@ -147,7 +140,7 @@ impl ComputedUserIdGenerator {
             next_user_id = cmp::max(next_user_id, owner_uid);
         }
 
-        let user_id_multiplier: u32 = next_user_id / USER_ID_OFFSET;
+        let user_id_multiplier: u32 = next_user_id / AID_USER_OFFSET;
         let user_id_range = Self::calculate_user_id_range(user_id_multiplier);
 
         Ok(ComputedUserIdGenerator {
@@ -156,25 +149,25 @@ impl ComputedUserIdGenerator {
         })
     }
 
-    fn calculate_user_id_range(multiplier: u32) -> Range<u32> {
-        let offset = multiplier * USER_ID_OFFSET;
-        (USER_ID_RANGE_START + offset)..(USER_ID_RANGE_END + offset)
+    fn calculate_user_id_range(multiplier: u32) -> RangeInclusive<u32> {
+        let offset = multiplier * AID_USER_OFFSET;
+        (AID_PRODUCT_RESERVED_START + offset)..=(AID_PRODUCT_RESERVED_END + offset)
     }
 
     /// Checks that user id is in the expected user id range defined by
-    /// formula [USER_ID_RANGE_START, USER_ID_RANGE_END] + USER_ID_MULTIPLIER * USER_ID_OFFSET
+    /// formula [AID_PRODUCT_RESERVED_START, AID_PRODUCT_RESERVED_END] + USER_ID_MULTIPLIER * AID_USER_OFFSET
     /// where USER_ID_MULTIPLIER >= 0.
     ///
-    /// Note: we consider range [USER_ID_RANGE_START;USER_ID_RANGE_END] to be valid
+    /// Note: we consider range [AID_PRODUCT_RESERVED_START;AID_PRODUCT_RESERVED_END] to be valid
     /// for the purpose of id verification even though we do not generate ids in this range.
     /// This range can be used by OEM for manually created users.
     fn verify_user_id_is_valid(user_id: u32) -> bool {
-        if user_id < USER_ID_RANGE_START {
+        if user_id < AID_PRODUCT_RESERVED_START {
             return false;
         }
 
-        let user_id_start_offset = (user_id - USER_ID_RANGE_START) % USER_ID_OFFSET;
-        let range_width = USER_ID_RANGE_END - USER_ID_RANGE_START;
+        let user_id_start_offset = (user_id - AID_PRODUCT_RESERVED_START) % AID_USER_OFFSET;
+        let range_width = AID_PRODUCT_RESERVED_END - AID_PRODUCT_RESERVED_START;
         user_id_start_offset <= range_width
     }
 }
@@ -226,7 +219,9 @@ mod tests {
 
     #[test]
     fn test_user_id_invalid_ranges() {
-        for user_id in 0..USER_ID_RANGE_START {
+        for user_id in (0..AID_PRODUCT_RESERVED_START)
+            .chain((AID_PRODUCT_RESERVED_END + 1)..(AID_PRODUCT_RESERVED_START + AID_USER_OFFSET))
+        {
             assert!(!ComputedUserIdGenerator::verify_user_id_is_valid(user_id));
         }
     }
@@ -234,19 +229,20 @@ mod tests {
     #[test]
     fn test_user_id_valid_ranges() {
         // this range is valid for OEM manually created users
-        for user_id in USER_ID_RANGE_START..USER_ID_RANGE_END {
+        for user_id in AID_PRODUCT_RESERVED_START..=AID_PRODUCT_RESERVED_END {
             assert!(ComputedUserIdGenerator::verify_user_id_is_valid(user_id));
         }
 
         // first application valid range
-        for user_id in (USER_ID_RANGE_START + USER_ID_OFFSET)..(USER_ID_RANGE_END + USER_ID_OFFSET)
+        for user_id in (AID_PRODUCT_RESERVED_START + AID_USER_OFFSET)
+            ..=(AID_PRODUCT_RESERVED_END + AID_USER_OFFSET)
         {
             assert!(ComputedUserIdGenerator::verify_user_id_is_valid(user_id));
         }
 
         // second application valid range
-        for user_id in
-            (USER_ID_RANGE_START + 2 * USER_ID_OFFSET)..(USER_ID_RANGE_END + 2 * USER_ID_OFFSET)
+        for user_id in (AID_PRODUCT_RESERVED_START + 2 * AID_USER_OFFSET)
+            ..=(AID_PRODUCT_RESERVED_END + 2 * AID_USER_OFFSET)
         {
             assert!(ComputedUserIdGenerator::verify_user_id_is_valid(user_id));
         }
@@ -262,14 +258,14 @@ mod tests {
             ServiceFqin::from_str("local-vm:com.google.sdv.lifecycle.test.TestBundle/instance-1")
                 .unwrap();
 
-        let first_range =
-            (USER_ID_RANGE_START + USER_ID_OFFSET)..(USER_ID_RANGE_END + USER_ID_OFFSET);
+        let first_range = (AID_PRODUCT_RESERVED_START + AID_USER_OFFSET)
+            ..=(AID_PRODUCT_RESERVED_END + AID_USER_OFFSET);
         for user_id in first_range {
             assert_eq!(user_id_generator.get_or_generate_user_id_for_fqin(&fqin).unwrap(), user_id);
         }
 
-        let second_range =
-            (USER_ID_RANGE_START + 2 * USER_ID_OFFSET)..(USER_ID_RANGE_END + 2 * USER_ID_OFFSET);
+        let second_range = (AID_PRODUCT_RESERVED_START + 2 * AID_USER_OFFSET)
+            ..=(AID_PRODUCT_RESERVED_END + 2 * AID_USER_OFFSET);
         for user_id in second_range {
             assert_eq!(user_id_generator.get_or_generate_user_id_for_fqin(&fqin).unwrap(), user_id);
         }
@@ -285,7 +281,8 @@ mod tests {
             ServiceFqin::from_str("local-vm:com.google.sdv.lifecycle.test.TestBundle/instance-1")
                 .unwrap();
 
-        let all_possible_ids = (USER_ID_RANGE_END - USER_ID_RANGE_START) * MAX_USER_ID_MULTIPLIER;
+        let all_possible_ids =
+            (AID_PRODUCT_RESERVED_END - AID_PRODUCT_RESERVED_START + 1) * MAX_USER_ID_MULTIPLIER;
         for _i in 1..=all_possible_ids {
             let result = user_id_generator.get_or_generate_user_id_for_fqin(&fqin);
             assert!(result.is_ok());
