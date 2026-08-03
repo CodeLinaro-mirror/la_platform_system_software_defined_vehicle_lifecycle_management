@@ -22,6 +22,7 @@ rust_binary {
     defaults: ["lifecycle@rust_defaults"],
     srcs: ["src/main.rs"],
     vintf_fragment_modules: ["google.sdv.lifecycle-service.xml"],
+    required: ["lifecycle_config.textproto"],
 }
 
 vintf_fragment {
@@ -32,7 +33,6 @@ vintf_fragment {
 prebuilt_etc {
     name: "lifecycle_config.textproto",
     src: "config/lifecycle_config.textproto",
-    system_ext_specific: true,
 }
 
 rust_test {
