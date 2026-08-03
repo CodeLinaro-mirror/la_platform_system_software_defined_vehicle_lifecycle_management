@@ -30,6 +30,6 @@ scheduling_presets {
   # real-time priority up to 99 regardless of rlimit ceilings. Therefore, we do not specify
   # rlimit_nice or rlimit_rtprio here. Only rlimits that apply regardless of CAP_SYS_NICE
   # (such as rlimit_rttime and rlimit_nproc) are included.
-  rlimit_rttime: 20000000
+  rlimit_rttime: 1000000  # 1,000,000 us (1 seconds)
   rlimit_nproc: 500
 }
