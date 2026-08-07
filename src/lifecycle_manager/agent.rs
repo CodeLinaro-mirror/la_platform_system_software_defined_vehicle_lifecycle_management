@@ -124,6 +124,10 @@ pub struct Agent {
     // `service_bundle_process_identifiers` are only locked briefly while inserting/removing an
     // element.
     service_bundle_process_identifiers: DashMap<LocalServiceFqinAidl, ProcessIdentifier>,
+    // Maps a service bundle process to its qualified instance name.
+    // O(1) reverse lookup map for the IIdentityRegistry. Kept in sync with
+    // service_bundle_process_identifiers.
+    process_to_qin_map: DashMap<ProcessIdentifier, LocalServiceFqinAidl>,
     // Mapping between service bundle and SELinux domain
     selinux_context_map: HashMap<String, CString>,
     // Scheduling presets mapping
@@ -349,7 +353,7 @@ impl LmAgent for Agent {
 
         debug!("Service bundle {fqin:?} is destroyed");
 
-        self.service_bundle_process_identifiers.remove(&to_local(fqin));
+        self.unregister_process_id(&to_local(fqin));
         // removing the crash callback here to prevent it from being called
         // when we terminate the process
         let _ = service.crash_handler.unregister_crash_callback();
@@ -469,7 +473,7 @@ impl LmAgent for Agent {
             warn!("could not kill service{service_bundle_name}: {e}");
         } else {
             // Service bundle process was killed so we remove it from the list
-            self.service_bundle_process_identifiers.remove(&to_local(fqin));
+            self.unregister_process_id(&to_local(fqin));
             service_bundle_entry.remove();
         }
 
@@ -514,7 +518,7 @@ impl LmAgent for Agent {
             warn!(
                 "Service bundle {service_bundle_name} should be running. but it's not. Removing it from all internal structures."
             );
-            self.service_bundle_process_identifiers.remove(&to_local(fqin));
+            self.unregister_process_id(&to_local(fqin));
             service_bundle_entry.remove();
             Err(SdvStatus::with_message(
                 SdvStatusCode::NotFound,
@@ -668,6 +672,7 @@ impl Agent {
             available_service_bundles_metadata,
             service_bundles: DashMap::new(),
             service_bundle_process_identifiers: DashMap::new(),
+            process_to_qin_map: DashMap::new(),
             selinux_context_map,
             scheduling_presets,
             user_id_generator,
@@ -721,7 +726,7 @@ impl Agent {
         let process_identifier = ProcessIdentifier { pid: pid as i64, uid };
         service_bundle_entry.insert(ServiceBundle::new(process, launch_sender));
 
-        self.service_bundle_process_identifiers.insert(to_local(fqin_aidl), process_identifier);
+        self.register_process_id(to_local(fqin_aidl), process_identifier);
 
         // Waiting for service bundle runner process to register itself (see `register_service`).
         let launch_signal = launch_receiver.recv_timeout(PROCESS_REGISTRATION_TIMEOUT);
@@ -730,7 +735,7 @@ impl Agent {
         drop(launch_receiver);
 
         if let Err(e) = launch_signal {
-            self.service_bundle_process_identifiers.remove(&to_local(fqin_aidl));
+            self.unregister_process_id(&to_local(fqin_aidl));
             if let Some((_, mut sb)) = self.service_bundles.remove(fqin_aidl) {
                 let _ = sb.process.terminate();
             };
@@ -1129,6 +1134,12 @@ impl Agent {
 
         ServiceManagerController::add(Arc::clone(&agent))?;
 
+        if sdv_middleware_flags::spiffe() {
+            crate::lifecycle_manager::binder::identity_registry::IdentityRegistryService::add(
+                Arc::clone(&agent),
+            )?;
+        }
+
         ServiceBundleCrashNotificationService::register_as_binder_service(Arc::clone(&agent))?;
 
         log::debug!("sdv_lifecycle_agent has started successfully");
@@ -1146,6 +1157,32 @@ impl Agent {
         binder::ProcessState::start_thread_pool();
         binder::ProcessState::join_thread_pool();
         Ok(())
+    }
+
+    pub fn get_identity_of_process(
+        &self,
+        process_identifier: &ProcessIdentifier,
+    ) -> SdvResult<LocalServiceFqinAidl> {
+        crate::log_method_name!();
+        self.process_to_qin_map.get(process_identifier).as_deref().cloned().ok_or_else(|| {
+            let error_message = format!("No identity found for process: {process_identifier:?}");
+            SdvStatus::with_message(SdvStatusCode::InvalidArgument, error_message)
+        })
+    }
+
+    fn register_process_id(&self, local_fqin: LocalServiceFqinAidl, process_id: ProcessIdentifier) {
+        if sdv_middleware_flags::spiffe() {
+            self.process_to_qin_map.insert(process_id.clone(), local_fqin.clone());
+        }
+        self.service_bundle_process_identifiers.insert(local_fqin, process_id);
+    }
+
+    fn unregister_process_id(&self, local_fqin: &LocalServiceFqinAidl) {
+        if let Some((_, process_id)) = self.service_bundle_process_identifiers.remove(local_fqin) {
+            if sdv_middleware_flags::spiffe() {
+                self.process_to_qin_map.remove(&process_id);
+            }
+        }
     }
 }
 
@@ -3329,6 +3366,7 @@ mod tests {
             available_service_bundles_metadata: HashMap::new(),
             service_bundles: DashMap::new(),
             service_bundle_process_identifiers: DashMap::new(),
+            process_to_qin_map: DashMap::new(),
             selinux_context_map: HashMap::new(),
             scheduling_presets: presets,
             user_id_generator: Box::new(MockUserIdGenerator::new()),
@@ -3342,5 +3380,41 @@ mod tests {
 
         assert_eq!(agent.resolve_scheduling_preset("TEST_PRESET"), Some(-5));
         assert_eq!(agent.resolve_scheduling_preset("UNKNOWN"), None);
+    }
+
+    #[test]
+    fn test_get_identity_of_process_returns_err_when_unregistered() {
+        sdv_middleware_flags::set_spiffe(true);
+
+        let mock_user_id_generator = Box::new(MockUserIdGenerator::new());
+        let (agent, _temp_dir) =
+            create_test_agent_with_temp_datadir(vec![], mock_user_id_generator);
+
+        let process_id = ProcessIdentifier { pid: 123, uid: 456 };
+
+        let result = agent.get_identity_of_process(&process_id);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_get_identity_of_process_returns_qin_when_registered() {
+        sdv_middleware_flags::set_spiffe(true);
+
+        let mock_user_id_generator = Box::new(MockUserIdGenerator::new());
+        let (agent, _temp_dir) =
+            create_test_agent_with_temp_datadir(vec![], mock_user_id_generator);
+
+        let local_fqin = create_test_local_fqin("some_bundle");
+        let process_id = ProcessIdentifier { pid: 123, uid: 456 };
+
+        agent.register_process_id(local_fqin.clone(), process_id.clone());
+
+        let result = agent.get_identity_of_process(&process_id);
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap(), local_fqin.clone());
+
+        agent.unregister_process_id(&local_fqin);
+        let result_after = agent.get_identity_of_process(&process_id);
+        assert!(result_after.is_err());
     }
 }

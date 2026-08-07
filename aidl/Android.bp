@@ -23,6 +23,7 @@ aidl_interface {
         "google/sdv/lifecycle/ILifecycleManager.aidl",
         "google/sdv/lifecycle/IServiceBundleState.aidl",
         "google/sdv/lifecycle/ResponseCode.aidl",
+        "google/sdv/lifecycle/internal/IIdentityRegistry.aidl",
     ],
     imports: ["google.sdv.identity-V2"],
     system_ext_specific: true,
