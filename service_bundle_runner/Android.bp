@@ -65,6 +65,8 @@ rust_binary {
         "libdyn_lib_loader",
         // Library for SDV statuses and error codes.
         "libsdv_status_rs",
+        // Rust bindings to *nix APIs.
+        "libnix",
     ],
 }
 

@@ -39,6 +39,7 @@ pub trait ProcessLauncher: Send + Sync {
         fqin: &ServiceFqin,
         user_id: u32,
         log_tag: Option<String>,
+        reset_on_fork: bool,
     ) -> SdvResult<Box<dyn Process>>;
 }
 
@@ -60,19 +61,14 @@ impl ProcessLauncher for ServiceProcessLauncher {
         fqin: &ServiceFqin,
         user_id: u32,
         log_tag: Option<String>,
+        reset_on_fork: bool,
     ) -> SdvResult<Box<dyn Process>> {
-        let service_bundle_process_name = get_service_bundle_process_name(fqin);
-
-        let mut process = Command::new(SERVICE_BUNDLE_RUNNER_BINARY_PATH);
-        process
-            .stdin(Stdio::piped())
-            .arg0(service_bundle_process_name)
-            .arg(service_bundle_path)
-            .arg(fqin.to_string());
-
-        if let Some(tag) = log_tag {
-            process.arg(tag);
-        }
+        let mut process = get_service_bundle_command(
+            service_bundle_path,
+            fqin,
+            log_tag.as_deref(),
+            reset_on_fork,
+        );
 
         // Spawns service bundle runner process with a path of the service bundle library to be dynamically loaded
         process
@@ -88,6 +84,32 @@ impl ProcessLauncher for ServiceProcessLauncher {
                 )
             })
     }
+}
+
+fn get_service_bundle_command(
+    service_bundle_path: &str,
+    fqin: &ServiceFqin,
+    log_tag: Option<&str>,
+    reset_on_fork: bool,
+) -> Command {
+    let service_bundle_process_name = get_service_bundle_process_name(fqin);
+
+    let mut process = Command::new(SERVICE_BUNDLE_RUNNER_BINARY_PATH);
+    process
+        .stdin(Stdio::piped())
+        .arg0(service_bundle_process_name)
+        .arg(service_bundle_path)
+        .arg(fqin.to_string());
+
+    if let Some(tag) = log_tag {
+        process.arg(tag);
+    }
+
+    if reset_on_fork {
+        process.arg("--reset-on-fork");
+    }
+
+    process
 }
 
 fn get_service_bundle_process_name(fqin: &ServiceFqin) -> String {
@@ -202,5 +224,27 @@ impl Process for ServiceProcess {
             })?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::str::FromStr;
+
+    #[test]
+    fn test_get_service_bundle_command_includes_reset_on_fork_flag_when_true() {
+        let fqin = ServiceFqin::from_str("vm:com.example.Service/instance").unwrap();
+        let cmd = get_service_bundle_command("/path/to/lib.so", &fqin, Some("test_tag"), true);
+        let args: Vec<&str> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
+        assert!(args.contains(&"--reset-on-fork"));
+    }
+
+    #[test]
+    fn test_get_service_bundle_command_omits_reset_on_fork_flag_when_false() {
+        let fqin = ServiceFqin::from_str("vm:com.example.Service/instance").unwrap();
+        let cmd = get_service_bundle_command("/path/to/lib.so", &fqin, Some("test_tag"), false);
+        let args: Vec<&str> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
+        assert!(!args.contains(&"--reset-on-fork"));
     }
 }

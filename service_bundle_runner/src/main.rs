@@ -31,8 +31,10 @@ mod service_manager_binder;
 mod lifecycle_executor;
 // Mock library loader used in unit tests.
 mod mock_library_loader;
+// Module that manages scheduling attributes for runner.
+mod scheduling;
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use google_sdv_identity::aidl::google::sdv::identity::ServiceFqin::ServiceFqin as ServiceFqinAidl;
 use google_sdv_lifecycle::aidl::google::sdv::lifecycle::internal::IServiceManager::{
     BpServiceManager, IServiceManager,
@@ -70,8 +72,11 @@ fn main_impl() -> anyhow::Result<()> {
     let service_bundle_path = args[1].clone();
     let fqin_str = args[2].clone();
 
-    let log_tag = if args.len() >= 4 {
-        &args[3]
+    let reset_on_fork = args.iter().any(|arg| arg == "--reset-on-fork");
+    let non_flag_args: Vec<&String> = args.iter().filter(|arg| !arg.starts_with("--")).collect();
+
+    let log_tag = if non_flag_args.len() >= 4 {
+        non_flag_args[3].as_str()
     } else {
         fqin_str.split_once(':').map_or("service_bundle_runner", |(_prefix, suffix)| suffix)
     };
@@ -138,6 +143,12 @@ fn main_impl() -> anyhow::Result<()> {
     debug!("Creating and registering IService binder.");
     let service_binder = ServiceBinder::new(Some(context_handle), service_name, executor_handle);
     let _binder = ServiceManagerBinder::new(service_binder, service_manager_binder, fqin_aidl);
+
+    // We enforce the flag after finishing initializing the bundle, so that the threads
+    // spawned before this point inherit the scheduling configuration previously set.
+    if reset_on_fork {
+        scheduling::apply_reset_on_fork();
+    }
 
     executor.run();
 
