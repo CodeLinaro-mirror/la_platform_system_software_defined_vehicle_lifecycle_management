@@ -21,6 +21,10 @@ use sdv_service_bundles_scheduling_proto::sdv_service_bundles_scheduling::Schedu
 // RLIMIT_RTTIME is 15 in Linux UAPI (<asm-generic/resource.h>), but missing from Android libc crate.
 const RLIMIT_RTTIME: libc::c_int = 15;
 
+/// Default RLIMIT_RTTIME (in microseconds) injected as a safeguard when RT scheduling is enabled
+/// without an explicit rlimit_rttime limit. 1,000,000 us = 1 second.
+const DEFAULT_RLIMIT_RTTIME_US: u64 = 1_000_000;
+
 /// Applies the initial nice value (priority) to the specified process.
 ///
 /// # Safety
@@ -35,6 +39,22 @@ pub(crate) fn apply_process_nice_value(pid: u32, nice_value: i32, preset_name: &
             let e = std::io::Error::last_os_error();
             warn!("Failed to set nice value {nice_value} for process {pid}: {e}");
         }
+    }
+}
+
+/// Resolves the effective `RLIMIT_RTTIME` for a scheduling preset.
+///
+/// If `rlimit_rttime` is explicitly specified in the preset, its value is returned.
+/// Otherwise, as a safeguard against accidental real-time CPU starvation, if the preset
+/// enables real-time scheduling (via `is_privileged == true` or `rlimit_rtprio > 0`),
+/// a sensible non-zero default ([`DEFAULT_RLIMIT_RTTIME_US`]) is injected at runtime.
+fn get_effective_rlimit_rttime(preset: &SchedulingPreset) -> Option<u64> {
+    match preset.rlimit_rttime {
+        Some(rttime) => Some(rttime),
+        None if preset.is_privileged.unwrap_or(false) || preset.rlimit_rtprio.unwrap_or(0) > 0 => {
+            Some(DEFAULT_RLIMIT_RTTIME_US)
+        }
+        None => None,
     }
 }
 
@@ -154,7 +174,12 @@ pub(crate) fn apply_preset_rlimits(pid: u32, preset: &SchedulingPreset, preset_n
     if let Some(rlimit_rtprio) = preset.rlimit_rtprio {
         apply_rlimit_rtprio(pid, rlimit_rtprio, preset_name);
     }
-    if let Some(rlimit_rttime) = preset.rlimit_rttime {
+    if let Some(rlimit_rttime) = get_effective_rlimit_rttime(preset) {
+        if preset.rlimit_rttime.is_none() {
+            debug!(
+                "RT scheduling enabled for preset '{preset_name}' without explicit rlimit_rttime; injecting default safeguard of {DEFAULT_RLIMIT_RTTIME_US} us (1s)"
+            );
+        }
         apply_rlimit_rttime(pid, rlimit_rttime, preset_name);
     }
     if let Some(rlimit_nice) = preset.rlimit_nice {
@@ -459,6 +484,99 @@ mod tests {
                 Err(e) => panic!("waitpid failed for child: {e}"),
             },
             Err(e) => panic!("fork failed in test_apply_rlimit_nproc_directly: {e}"),
+        }
+    }
+
+    #[test]
+    fn test_get_effective_rlimit_rttime_returns_explicit_limit_when_configured() {
+        let preset = SchedulingPreset {
+            name: "EXPLICIT_RTTIME".to_string(),
+            rlimit_rtprio: Some(10),
+            rlimit_rttime: Some(50_000),
+            ..Default::default()
+        };
+        assert_eq!(get_effective_rlimit_rttime(&preset), Some(50_000));
+    }
+
+    #[test]
+    fn test_get_effective_rlimit_rttime_injects_default_safeguard_for_privileged_preset() {
+        let preset = SchedulingPreset {
+            name: "PRIVILEGED_NO_RTTIME".to_string(),
+            is_privileged: Some(true),
+            rlimit_rttime: None,
+            ..Default::default()
+        };
+        assert_eq!(get_effective_rlimit_rttime(&preset), Some(DEFAULT_RLIMIT_RTTIME_US));
+    }
+
+    #[test]
+    fn test_get_effective_rlimit_rttime_injects_default_safeguard_for_rtprio_preset() {
+        let preset = SchedulingPreset {
+            name: "RTPRIO_NO_RTTIME".to_string(),
+            rlimit_rtprio: Some(10),
+            rlimit_rttime: None,
+            ..Default::default()
+        };
+        assert_eq!(get_effective_rlimit_rttime(&preset), Some(DEFAULT_RLIMIT_RTTIME_US));
+    }
+
+    #[test]
+    fn test_get_effective_rlimit_rttime_returns_none_for_standard_preset() {
+        let preset = SchedulingPreset {
+            name: "STANDARD_NORMAL".to_string(),
+            rlimit_nice: Some(20),
+            rlimit_rtprio: None,
+            is_privileged: None,
+            rlimit_rttime: None,
+            ..Default::default()
+        };
+        assert_eq!(get_effective_rlimit_rttime(&preset), None);
+    }
+
+    #[test]
+    fn test_apply_preset_rlimits_injects_default_rttime_safeguard() {
+        let preset = SchedulingPreset {
+            name: "RT_SAFEGUARD".to_string(),
+            is_privileged: Some(true),
+            rlimit_rtprio: Some(10),
+            rlimit_rttime: None,
+            ..Default::default()
+        };
+
+        // SAFETY: Forking an isolated child process using nix::unistd::fork wrapper to test rlimits.
+        match unsafe { fork() } {
+            Ok(ForkResult::Child) => {
+                // SAFETY: Child process is isolated and executing rlimit verification.
+                unsafe {
+                    let pid = std::process::id();
+                    apply_preset_rlimits(pid, &preset, "RT_SAFEGUARD");
+
+                    let mut rttime_limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+                    if libc::getrlimit(RLIMIT_RTTIME, &mut rttime_limit) != 0
+                        || rttime_limit.rlim_cur != DEFAULT_RLIMIT_RTTIME_US as libc::rlim_t
+                        || rttime_limit.rlim_max != DEFAULT_RLIMIT_RTTIME_US as libc::rlim_t
+                    {
+                        libc::_exit(1);
+                    }
+
+                    libc::_exit(0);
+                }
+            }
+            Ok(ForkResult::Parent { child }) => match waitpid(child, None) {
+                Ok(WaitStatus::Exited(_, code)) => {
+                    assert_eq!(
+                        code, 0,
+                        "apply_preset_rlimits failed to inject default 1s rttime safeguard"
+                    );
+                }
+                Ok(status) => panic!("Child exited abnormally: {status:?}"),
+                Err(e) => panic!(
+                    "waitpid failed in test_apply_preset_rlimits_injects_default_rttime_safeguard: {e}"
+                ),
+            },
+            Err(e) => panic!(
+                "fork failed in test_apply_preset_rlimits_injects_default_rttime_safeguard: {e}"
+            ),
         }
     }
 }
