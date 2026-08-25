@@ -55,6 +55,10 @@ message SchedulingPreset {
 
   // Optional.
   // Max continuous Real-Time CPU microseconds allowed before SIGXCPU (RLIMIT_RTTIME).
+  // Note: As a safeguard against accidental real-time CPU starvation, if a preset enables
+  // Real-Time scheduling (either by setting is_privileged to true or rlimit_rtprio > 0)
+  // without explicitly setting rlimit_rttime, Lifecycle Manager injects a sensible non-zero
+  // default of 1,000,000 us (1 second) at runtime.
   optional uint64 rlimit_rttime = 5;
 
   // Optional.
