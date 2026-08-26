@@ -20,10 +20,28 @@ use sdv_service_bundles_scheduling_proto::sdv_service_bundles_scheduling::Schedu
 
 // RLIMIT_RTTIME is 15 in Linux UAPI (<asm-generic/resource.h>), but missing from Android libc crate.
 const RLIMIT_RTTIME: libc::c_int = 15;
-
 /// Default RLIMIT_RTTIME (in microseconds) injected as a safeguard when RT scheduling is enabled
 /// without an explicit rlimit_rttime limit. 1,000,000 us = 1 second.
 const DEFAULT_RLIMIT_RTTIME_US: u64 = 1_000_000;
+
+/// Determines whether a `SchedulingPreset` represents elevated scheduling privileges
+/// (e.g., privileged SELinux domain, real-time priority allowed, negative nice limit allowed,
+/// or negative nice value).
+pub(crate) fn is_scheduling_preset_elevated(
+    preset: &SchedulingPreset,
+    resolved_nice_value: Option<i32>,
+) -> bool {
+    let mut is_elevated = preset.is_privileged.unwrap_or(false)
+        || preset.rlimit_rtprio.unwrap_or(0) > 0
+        || preset.rlimit_nice.unwrap_or(20) > 20;
+
+    if let Some(nice_value) = resolved_nice_value {
+        if nice_value < 0 {
+            is_elevated = true;
+        }
+    }
+    is_elevated
+}
 
 /// Applies the initial nice value (priority) to the specified process.
 ///
@@ -578,5 +596,55 @@ mod tests {
                 "fork failed in test_apply_preset_rlimits_injects_default_rttime_safeguard: {e}"
             ),
         }
+    }
+
+    #[test]
+    fn test_is_scheduling_preset_elevated_returns_false_for_default_preset() {
+        let preset = SchedulingPreset {
+            name: "IDLE".to_string(),
+            is_privileged: Some(false),
+            rlimit_rtprio: Some(0),
+            rlimit_nice: Some(20), // minimum allowed nice 0 (20 - 20)
+            ..Default::default()
+        };
+        assert!(!is_scheduling_preset_elevated(&preset, Some(0)));
+        assert!(!is_scheduling_preset_elevated(&preset, Some(19)));
+        assert!(!is_scheduling_preset_elevated(&preset, None));
+    }
+
+    #[test]
+    fn test_is_scheduling_preset_elevated_returns_true_when_privileged() {
+        let preset = SchedulingPreset {
+            name: "PRIVILEGED".to_string(),
+            is_privileged: Some(true),
+            ..Default::default()
+        };
+        assert!(is_scheduling_preset_elevated(&preset, Some(0)));
+    }
+
+    #[test]
+    fn test_is_scheduling_preset_elevated_returns_true_when_rtprio_is_positive() {
+        let preset = SchedulingPreset {
+            name: "RT_PRESET".to_string(),
+            rlimit_rtprio: Some(10),
+            ..Default::default()
+        };
+        assert!(is_scheduling_preset_elevated(&preset, Some(0)));
+    }
+
+    #[test]
+    fn test_is_scheduling_preset_elevated_returns_true_when_rlimit_nice_allows_negative() {
+        let preset = SchedulingPreset {
+            name: "NICE_ELEVATED".to_string(),
+            rlimit_nice: Some(25), // minimum allowed nice -5 (20 - 25)
+            ..Default::default()
+        };
+        assert!(is_scheduling_preset_elevated(&preset, Some(0)));
+    }
+
+    #[test]
+    fn test_is_scheduling_preset_elevated_returns_true_when_resolved_nice_is_negative() {
+        let preset = SchedulingPreset { name: "NEGATIVE_NICE".to_string(), ..Default::default() };
+        assert!(is_scheduling_preset_elevated(&preset, Some(-5)));
     }
 }

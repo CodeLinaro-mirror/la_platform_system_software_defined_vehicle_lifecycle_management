@@ -294,7 +294,15 @@ impl LmAgent for Agent {
         //       service bundle could make a register identity call to service discovery which, in
         //       turn, would call the lifecycle manager and trigger verify_fqin_for_process() which
         //       uses service_bundle_process_identifiers.
-        match process_launcher.spawn(native_library_path, &fqin, user_id, log_tag.clone()) {
+        let is_elevated = self.is_scheduling_config_elevated(scheduling_config.as_ref());
+
+        match process_launcher.spawn(
+            native_library_path,
+            &fqin,
+            user_id,
+            log_tag.clone(),
+            is_elevated,
+        ) {
             Ok(child) => {
                 debug!(
                     "Executing '{}' [with {fqin:?}] as library from {native_library_path}",
@@ -926,6 +934,21 @@ impl Agent {
             .and_then(|thread_config| thread_config.nice_value)
     }
 
+    pub(crate) fn is_scheduling_config_elevated(
+        &self,
+        scheduling_config: Option<&DeadlineSchedulingConfiguration>,
+    ) -> bool {
+        scheduling_config
+            .and_then(|config| config.scheduling_preset_name.as_ref())
+            .and_then(|preset_name| {
+                self.scheduling_presets.get(preset_name).map(|preset| {
+                    let resolved_nice = self.resolve_scheduling_preset(preset_name);
+                    super::scheduling::is_scheduling_preset_elevated(preset, resolved_nice)
+                })
+            })
+            .unwrap_or(false)
+    }
+
     fn apply_scheduling(
         &self,
         config: &DeadlineSchedulingConfiguration,
@@ -1244,6 +1267,7 @@ mod tests {
     use anyhow::anyhow;
     use binder::BinderFeatures;
     use google_sdv_service_bundles_registry::aidl::google::sdv::service_bundles_registry::ServiceBundleMetadata::ServiceBundleMetadata;
+    use super::ServiceBundleMetadata as AgentBundleMetadata;
 
     use crate::lifecycle_manager::service_bundle_crash_handler::MockIServiceBundleCrashHandler;
 
@@ -1310,6 +1334,33 @@ mod tests {
             Box::new(mock_selinux),
             test_service_registration_delay,
         ));
+        (agent, temp_dir)
+    }
+
+    fn create_test_agent_with_custom_bundles_and_presets(
+        bundles_metadata: HashMap<ServiceBundleId, AgentBundleMetadata>,
+        presets: HashMap<String, SchedulingPreset>,
+        user_id_generator: Box<dyn UserIdGenerator + Send + Sync>,
+    ) -> (Arc<Agent>, TempDir) {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut mock_selinux = MockSelinux::new();
+        mock_selinux.expect_setexeccon().returning(|_| 0);
+
+        let agent = Arc::new(Agent {
+            available_service_bundles_metadata: bundles_metadata,
+            service_bundles: DashMap::new(),
+            service_bundle_process_identifiers: DashMap::new(),
+            process_to_qin_map: DashMap::new(),
+            selinux_context_map: HashMap::new(),
+            scheduling_presets: presets,
+            user_id_generator,
+            data_dir_root_path: temp_dir.path().to_path_buf(),
+            data_dir_mutex: Mutex::new(()),
+            crash_callbacks: Arc::new(Mutex::new(HashMap::new())),
+            selinux: Box::new(mock_selinux),
+            #[cfg(test)]
+            test_service_registration_delay: Duration::ZERO,
+        });
         (agent, temp_dir)
     }
 
@@ -1564,7 +1615,7 @@ mod tests {
         mock_process.expect_try_wait().returning(|| Ok(None));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -1626,7 +1677,7 @@ mod tests {
         let mut mock_process_launcher = MockProcessLauncher::new();
         mock_process_launcher
             .expect_spawn()
-            .return_once(move |_, _, _, _| Ok(Box::new(mock_process)));
+            .return_once(move |_, _, _, _, _| Ok(Box::new(mock_process)));
         let result = agent.launch_service(&fqin, Arc::new(mock_process_launcher));
         assert!(result.is_err());
         assert_eq!(result.unwrap_err().status_code(), SdvStatusCode::NotFound);
@@ -1692,7 +1743,7 @@ mod tests {
         mock_process.expect_terminate().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -1741,7 +1792,7 @@ mod tests {
         );
 
         let mut mock_process_launcher = MockProcessLauncher::new();
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             Err(SdvStatus::with_message(SdvStatusCode::Internal, "Failed"))
         });
         // WHEN
@@ -1769,7 +1820,7 @@ mod tests {
         mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -1809,7 +1860,7 @@ mod tests {
         mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -1851,7 +1902,7 @@ mod tests {
         let mut mock_process_launcher = MockProcessLauncher::new();
         mock_process_launcher
             .expect_spawn()
-            .return_once(move |_, _, _, _| Ok(Box::new(mock_process)));
+            .return_once(move |_, _, _, _, _| Ok(Box::new(mock_process)));
         let result = agent.launch_service(&fqin, Arc::new(mock_process_launcher));
         assert!(result.is_err());
 
@@ -1868,7 +1919,7 @@ mod tests {
         let mut mock_process_launcher = MockProcessLauncher::new();
         mock_process_launcher
             .expect_spawn()
-            .return_once(move |_, _, _, _| Ok(Box::new(mock_process)));
+            .return_once(move |_, _, _, _, _| Ok(Box::new(mock_process)));
 
         let result = agent.launch_service(&fqin, Arc::new(mock_process_launcher));
         assert!(result.is_err());
@@ -1895,7 +1946,7 @@ mod tests {
         mock_process.expect_try_wait().returning(|| Ok(None));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -1940,7 +1991,7 @@ mod tests {
         mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -1976,7 +2027,7 @@ mod tests {
         let fqin = ServiceFqinAidl { serviceBundleName: "test".to_owned(), ..Default::default() };
         let mock_user_id_generator = Box::new(MockUserIdGenerator::new());
         let mut mock_process_launcher = MockProcessLauncher::new();
-        mock_process_launcher.expect_spawn().returning(|_, _, _, _| {
+        mock_process_launcher.expect_spawn().returning(|_, _, _, _, _| {
             let mut mock_process = MockProcess::new();
             mock_process.expect_id().returning(|| 10u32);
             mock_process.expect_signal_continue().returning(|| Ok(()));
@@ -2026,7 +2077,7 @@ mod tests {
         mock_process.expect_try_wait().returning(|| Ok(None));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -2095,7 +2146,7 @@ mod tests {
         mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -2138,7 +2189,7 @@ mod tests {
         mock_process.expect_try_wait().returning(|| Ok(None));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -2185,7 +2236,7 @@ mod tests {
         mock_process.expect_terminate().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -2231,7 +2282,7 @@ mod tests {
         mock_process.expect_terminate().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -2280,7 +2331,7 @@ mod tests {
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
 
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -2326,7 +2377,7 @@ mod tests {
         mock_process.expect_try_wait().returning(|| Ok(None));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -2376,7 +2427,7 @@ mod tests {
         mock_process.expect_try_wait().returning(|| Ok(None));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -2439,7 +2490,7 @@ mod tests {
         mock_process.expect_try_wait().returning(|| Ok(None));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -2486,7 +2537,7 @@ mod tests {
         mock_process.expect_try_wait().returning(|| Ok(None));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -2535,7 +2586,7 @@ mod tests {
         mock_process.expect_terminate().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -2582,7 +2633,7 @@ mod tests {
             .returning(|| Err(SdvStatus::with_message(SdvStatusCode::Internal, "Failed")));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -2630,7 +2681,7 @@ mod tests {
         mock_process.expect_kill().times(1).returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -2703,7 +2754,7 @@ mod tests {
         mock_process.expect_try_wait().returning(|| Ok(None));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -2751,7 +2802,7 @@ mod tests {
         mock_process.expect_try_wait().returning(|| Ok(None));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -2808,7 +2859,7 @@ mod tests {
         mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -2880,7 +2931,7 @@ mod tests {
         mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -2934,7 +2985,7 @@ mod tests {
         mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -3078,7 +3129,7 @@ mod tests {
         mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -3122,7 +3173,7 @@ mod tests {
         mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -3187,7 +3238,7 @@ mod tests {
             .returning(|| Err(SdvStatus::with_message(SdvStatusCode::Internal, "Failed")));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -3243,7 +3294,7 @@ mod tests {
             .returning(|| Err(SdvStatus::with_message(SdvStatusCode::Internal, "Failed")));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -3284,7 +3335,7 @@ mod tests {
         mock_process.expect_signal_continue().returning(|| Ok(()));
         let mut mock_process_launcher = MockProcessLauncher::new();
         let (child_launch_sender, child_launch_receiver) = sync_channel::<()>(0);
-        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _| {
+        mock_process_launcher.expect_spawn().return_once(move |_, _, _, _, _| {
             child_launch_sender.send(()).unwrap();
             Ok(Box::new(mock_process))
         });
@@ -3416,5 +3467,223 @@ mod tests {
         agent.unregister_process_id(&local_fqin);
         let result_after = agent.get_identity_of_process(&process_id);
         assert!(result_after.is_err());
+    }
+
+    #[test]
+    fn test_launch_service_passes_reset_on_fork_false_when_bundle_has_no_preset() {
+        // GIVEN: A service bundle without scheduling configuration.
+        let mut mock_user_id_generator = Box::new(MockUserIdGenerator::new());
+        mock_user_id_generator.expect_get_or_generate_user_id_for_fqin().returning(|_| Ok(0));
+        let fqin = create_test_fqin("Test");
+        let sb_metadata = create_test_service_bundle_metadata(&fqin);
+        let (agent, _temp_dir) =
+            create_test_agent_with_temp_datadir(vec![sb_metadata.clone()], mock_user_id_generator);
+
+        let mut mock_process = MockProcess::new();
+        mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
+        mock_process.expect_try_wait().returning(|| Ok(None));
+
+        let mut mock_process_launcher = MockProcessLauncher::new();
+        let (child_launch_sender, child_launch_receiver) = sync_channel::<bool>(0);
+        mock_process_launcher.expect_spawn().return_once(
+            move |_path, _fqin, _uid, _log_tag, reset_on_fork| {
+                child_launch_sender.send(reset_on_fork).unwrap();
+                Ok(Box::new(mock_process))
+            },
+        );
+
+        let fqin_clone = fqin.clone();
+        let agent_clone = agent.clone();
+        let launch_join_handle = thread::spawn(move || {
+            agent_clone.launch_service(&fqin_clone, Arc::new(mock_process_launcher))
+        });
+
+        let mut mocked_crash_handler = MockIServiceBundleCrashHandler::new();
+        mocked_crash_handler.expect_register_crash_callback().returning(|_| Ok(()));
+        let mut mocked_service = MockIService::new();
+        mocked_service.expect_onCreate().returning(|| Ok(()));
+        mocked_service.expect_onStart().returning(|| Ok(()));
+        let mocked_service_ref: Strong<dyn IService> =
+            BnService::new_binder(mocked_service, BinderFeatures::default());
+
+        // WHEN
+        let passed_reset_on_fork = child_launch_receiver.recv().unwrap();
+        let result =
+            agent.register_service(&fqin, mocked_service_ref, Box::new(mocked_crash_handler));
+        let launch_result = launch_join_handle.join().unwrap();
+
+        // THEN
+        assert!(!passed_reset_on_fork, "Expected reset_on_fork to be false when no preset is set");
+        assert!(result.is_ok());
+        assert!(launch_result.is_ok());
+    }
+
+    #[test]
+    fn test_launch_service_passes_reset_on_fork_false_for_non_elevated_preset() {
+        // GIVEN: A service bundle configured with a non-elevated (normal) preset.
+        let mut mock_user_id_generator = Box::new(MockUserIdGenerator::new());
+        mock_user_id_generator.expect_get_or_generate_user_id_for_fqin().returning(|_| Ok(0));
+        let fqin = create_test_fqin("TestNormal");
+
+        let mut presets = HashMap::new();
+        presets.insert(
+            "NORMAL".to_string(),
+            SchedulingPreset {
+                name: "NORMAL".to_string(),
+                thread_scheduling_configuration: protobuf::MessageField::some(
+                    ThreadSchedulingConfiguration { nice_value: Some(0), ..Default::default() },
+                ),
+                rlimit_nice: Some(20),
+                is_privileged: Some(false),
+                ..Default::default()
+            },
+        );
+
+        let mut bundles_metadata = HashMap::new();
+        bundles_metadata.insert(
+            ServiceBundleId {
+                package_name: fqin.sdvPackageName.clone(),
+                service_bundle_name: fqin.serviceBundleName.clone(),
+            },
+            AgentBundleMetadata {
+                native_library_path: "/system/lib64/libtest.so".to_string(),
+                scheduling_config: Some(DeadlineSchedulingConfiguration {
+                    scheduling_preset_name: Some("NORMAL".to_string()),
+                    ..Default::default()
+                }),
+                log_tag: None,
+            },
+        );
+
+        let (agent, _temp_dir) = create_test_agent_with_custom_bundles_and_presets(
+            bundles_metadata,
+            presets,
+            mock_user_id_generator,
+        );
+
+        let mut mock_process = MockProcess::new();
+        mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
+        mock_process.expect_try_wait().returning(|| Ok(None));
+
+        let mut mock_process_launcher = MockProcessLauncher::new();
+        let (child_launch_sender, child_launch_receiver) = sync_channel::<bool>(0);
+        mock_process_launcher.expect_spawn().return_once(
+            move |_path, _fqin, _uid, _log_tag, reset_on_fork| {
+                child_launch_sender.send(reset_on_fork).unwrap();
+                Ok(Box::new(mock_process))
+            },
+        );
+
+        let fqin_clone = fqin.clone();
+        let agent_clone = agent.clone();
+        let launch_join_handle = thread::spawn(move || {
+            agent_clone.launch_service(&fqin_clone, Arc::new(mock_process_launcher))
+        });
+
+        let mut mocked_crash_handler = MockIServiceBundleCrashHandler::new();
+        mocked_crash_handler.expect_register_crash_callback().returning(|_| Ok(()));
+        let mut mocked_service = MockIService::new();
+        mocked_service.expect_onCreate().returning(|| Ok(()));
+        mocked_service.expect_onStart().returning(|| Ok(()));
+        let mocked_service_ref: Strong<dyn IService> =
+            BnService::new_binder(mocked_service, BinderFeatures::default());
+
+        // WHEN
+        let passed_reset_on_fork = child_launch_receiver.recv().unwrap();
+        let result =
+            agent.register_service(&fqin, mocked_service_ref, Box::new(mocked_crash_handler));
+        let launch_result = launch_join_handle.join().unwrap();
+
+        // THEN
+        assert!(
+            !passed_reset_on_fork,
+            "Expected reset_on_fork to be false for non-elevated preset"
+        );
+        assert!(result.is_ok());
+        assert!(launch_result.is_ok());
+    }
+
+    #[test]
+    fn test_launch_service_passes_reset_on_fork_true_for_elevated_preset() {
+        // GIVEN: An elevated service bundle configured in memory with an elevated preset.
+        let mut mock_user_id_generator = Box::new(MockUserIdGenerator::new());
+        mock_user_id_generator.expect_get_or_generate_user_id_for_fqin().returning(|_| Ok(0));
+        let fqin = create_test_fqin("TestElevated");
+
+        let mut presets = HashMap::new();
+        presets.insert(
+            "ELEVATED".to_string(),
+            SchedulingPreset {
+                name: "ELEVATED".to_string(),
+                thread_scheduling_configuration: protobuf::MessageField::some(
+                    ThreadSchedulingConfiguration { nice_value: Some(-10), ..Default::default() },
+                ),
+                rlimit_nice: Some(30),
+                ..Default::default()
+            },
+        );
+
+        let mut bundles_metadata = HashMap::new();
+        bundles_metadata.insert(
+            ServiceBundleId {
+                package_name: fqin.sdvPackageName.clone(),
+                service_bundle_name: fqin.serviceBundleName.clone(),
+            },
+            AgentBundleMetadata {
+                native_library_path: "/system/lib64/libtest.so".to_string(),
+                scheduling_config: Some(DeadlineSchedulingConfiguration {
+                    scheduling_preset_name: Some("ELEVATED".to_string()),
+                    ..Default::default()
+                }),
+                log_tag: None,
+            },
+        );
+
+        let (agent, _temp_dir) = create_test_agent_with_custom_bundles_and_presets(
+            bundles_metadata,
+            presets,
+            mock_user_id_generator,
+        );
+
+        let mut mock_process = MockProcess::new();
+        mock_process.expect_id().return_const(10u32);
+        mock_process.expect_signal_continue().returning(|| Ok(()));
+        mock_process.expect_try_wait().returning(|| Ok(None));
+
+        let mut mock_process_launcher = MockProcessLauncher::new();
+        let (child_launch_sender, child_launch_receiver) = sync_channel::<bool>(0);
+        mock_process_launcher.expect_spawn().return_once(
+            move |_path, _fqin, _uid, _log_tag, reset_on_fork| {
+                child_launch_sender.send(reset_on_fork).unwrap();
+                Ok(Box::new(mock_process))
+            },
+        );
+
+        let fqin_clone = fqin.clone();
+        let agent_clone = agent.clone();
+        let launch_join_handle = thread::spawn(move || {
+            agent_clone.launch_service(&fqin_clone, Arc::new(mock_process_launcher))
+        });
+
+        let mut mocked_crash_handler = MockIServiceBundleCrashHandler::new();
+        mocked_crash_handler.expect_register_crash_callback().returning(|_| Ok(()));
+        let mut mocked_service = MockIService::new();
+        mocked_service.expect_onCreate().returning(|| Ok(()));
+        mocked_service.expect_onStart().returning(|| Ok(()));
+        let mocked_service_ref: Strong<dyn IService> =
+            BnService::new_binder(mocked_service, BinderFeatures::default());
+
+        // WHEN: The process is spawned by launch_service and registration completes.
+        let passed_reset_on_fork = child_launch_receiver.recv().unwrap();
+        let result =
+            agent.register_service(&fqin, mocked_service_ref, Box::new(mocked_crash_handler));
+        let launch_result = launch_join_handle.join().unwrap();
+
+        // THEN: Assert that reset_on_fork was true for this elevated bundle.
+        assert!(passed_reset_on_fork, "Expected reset_on_fork to be true for elevated preset");
+        assert!(result.is_ok());
+        assert!(launch_result.is_ok());
     }
 }
